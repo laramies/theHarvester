@@ -602,7 +602,7 @@ async def run_screenshots(
                         kind='screenshot',
                         subject_kind=subject_kind,
                         subject_value=subject_value,
-                        path=str(Path(Path(screen_shotter.output).name) / screenshot_path.name),
+                        path=(Path(Path(screen_shotter.output).name) / screenshot_path.name).as_posix(),
                         media_type='image/png',
                         size_bytes=len(screenshot_bytes),
                         sha256=hashlib.sha256(screenshot_bytes).hexdigest(),
