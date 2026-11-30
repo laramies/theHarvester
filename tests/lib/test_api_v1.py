@@ -3,6 +3,9 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
+from contextlib import closing
+from pathlib import Path
+from threading import Event
 
 import pytest
 from fastapi.testclient import TestClient
@@ -281,7 +284,8 @@ def test_api_exposes_one_fresh_run_contract(tmp_path, monkeypatch) -> None:
     assert all(response.status_code == 404 for response in old_responses)
 
 
-def test_screenshot_route_serves_only_a_run_owned_png(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize('linked_screenshot', [False, True], ids=['file', 'symlink'])
+def test_screenshot_route_serves_only_a_run_owned_png(tmp_path, monkeypatch, file_symlink, linked_screenshot) -> None:
     from theHarvester.lib.api import api
 
     monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
@@ -330,21 +334,25 @@ def test_screenshot_route_serves_only_a_run_owned_png(tmp_path, monkeypatch) -> 
         run_id = imported.json()['run_id']
         screenshot_dir = tmp_path / 'artifacts' / run_id / 'screenshots'
         screenshot_dir.mkdir(parents=True)
-        (screenshot_dir / 'owned.example.test.png').write_bytes(b'owned screenshot')
-        (screenshot_dir / 'unrecorded.png').write_bytes(b'unrecorded screenshot')
+        recorded = screenshot_dir / 'owned.example.test.png'
         outside = tmp_path / 'outside.png'
         outside.write_bytes(b'outside screenshot')
-        (screenshot_dir / 'linked.png').symlink_to(outside)
+        if linked_screenshot:
+            file_symlink(recorded, outside)
+        else:
+            recorded.write_bytes(b'owned screenshot')
+        (screenshot_dir / 'unrecorded.png').write_bytes(b'unrecorded screenshot')
 
         owned = client.get(f'/api/v1/runs/{run_id}/screenshots/owned.example.test.png', headers=headers)
         unrecorded = client.get(f'/api/v1/runs/{run_id}/screenshots/unrecorded.png', headers=headers)
-        linked = client.get(f'/api/v1/runs/{run_id}/screenshots/linked.png', headers=headers)
         traversal = client.get(f'/api/v1/runs/{run_id}/screenshots/%2E%2E%2Foutside.png', headers=headers)
 
-    assert owned.status_code == 200
-    assert owned.content == b'owned screenshot'
+    if linked_screenshot:
+        assert owned.status_code == 404
+    else:
+        assert owned.status_code == 200
+        assert owned.content == b'owned screenshot'
     assert unrecorded.status_code == 404
-    assert linked.status_code == 404
     assert traversal.status_code == 404
 
 
@@ -846,7 +854,7 @@ def test_api_database_import_exposes_completed_cli_runs(tmp_path, monkeypatch) -
 
 
 def test_api_database_export_round_trip_contains_only_completed_evidence(tmp_path, monkeypatch) -> None:
-    from theHarvester.lib.api import api
+    from theHarvester.lib.api import api, runs
 
     source_database = tmp_path / 'source.sqlite'
     destination_database = tmp_path / 'destination.sqlite'
@@ -855,6 +863,21 @@ def test_api_database_export_round_trip_contains_only_completed_evidence(tmp_pat
     monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
     monkeypatch.setenv('THEHARVESTER_RUN_DB', str(source_database))
     monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setattr(runs.tempfile, 'tempdir', str(tmp_path))
+    real_connect = sqlite3.connect
+    export_closed = Event()
+
+    class ExportConnection(sqlite3.Connection):
+        def close(self) -> None:
+            super().close()
+            export_closed.set()
+
+    def track_export_connection(database, *args, **kwargs):
+        if isinstance(database, Path) and database.name.startswith('theharvester-export-'):
+            kwargs['factory'] = ExportConnection
+        return real_connect(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, 'connect', track_export_connection)
     vhost_records = [json.loads(line) for line in _vhost_jsonl_result().splitlines()]
     vhost_records[0]['source_executions'] = [
         {
@@ -918,8 +941,10 @@ def test_api_database_export_round_trip_contains_only_completed_evidence(tmp_pat
     assert exported.headers['content-type'] == 'application/vnd.sqlite3'
     assert exported.headers['content-disposition'] == 'attachment; filename="theharvester-completed-runs.sqlite"'
     assert exported.content.startswith(b'SQLite format 3\x00')
+    assert export_closed.is_set()
+    assert not list(tmp_path.glob('theharvester-export-*'))
     exported_database.write_bytes(exported.content)
-    with sqlite3.connect(exported_database) as connection:
+    with closing(sqlite3.connect(exported_database)) as connection:
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     assert {'runs', 'results'} <= tables
     assert {'run_records', 'run_worker_leases'}.isdisjoint(tables)
@@ -1972,7 +1997,7 @@ def test_api_database_upload_rejects_vhost_evidence_outside_its_stored_target(tm
         await dispose_sqlite_databases()
 
     asyncio.run(build_source_database())
-    with sqlite3.connect(source_database) as database:
+    with closing(sqlite3.connect(source_database)) as database:
         database.execute("UPDATE runs SET target = 'other.test'")
         database.commit()
         database.execute('PRAGMA wal_checkpoint(TRUNCATE)')

@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import ntpath
 import os
 import re
 import sys
@@ -145,6 +146,8 @@ def sanitize_filename(filename: str) -> str:
         filename = '_' + filename
     if not filename:
         filename = 'sanitized_file'
+    if os.name == 'nt' and ntpath.isreserved(filename):
+        filename = f'_{filename}'
     return filename
 
 
@@ -1419,7 +1422,7 @@ async def start(
         raise ValueError('Failed to initialize result store')
 
     if len(filename) > 0:
-        if filename.startswith('~/'):
+        if filename.startswith(('~/', f'~{os.sep}')):
             base_path = await anyio.Path('~').expanduser()
             sanitized = sanitize_filename(filename[2:])
             filename = str(base_path.joinpath(sanitized))

@@ -133,7 +133,7 @@ except SystemExit:
         '-b',
         'unsupported',
     ]
-    environment = {**os.environ, 'HOME': str(tmp_path)}
+    environment = {**os.environ, 'HOME': str(tmp_path), 'USERPROFILE': str(tmp_path)}
 
     normal = subprocess.run(command, capture_output=True, text=True, env=environment)
     short_verbose = subprocess.run([*command, '-v'], capture_output=True, text=True, env=environment)
@@ -193,7 +193,7 @@ except SystemExit:
         '-b',
         'unsupported',
     ]
-    environment = {**os.environ, 'HOME': str(tmp_path)}
+    environment = {**os.environ, 'HOME': str(tmp_path), 'USERPROFILE': str(tmp_path)}
 
     normal = subprocess.run(command, capture_output=True, text=True, env=environment)
     verbose = subprocess.run([*command, '--verbose'], capture_output=True, text=True, env=environment)

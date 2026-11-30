@@ -17,6 +17,8 @@ vi ~/.theHarvester/api-keys.yaml
 chmod 600 ~/.theHarvester/api-keys.yaml
 ```
 
+On Windows, open the user configuration from PowerShell with `notepad "$env:USERPROFILE\.theHarvester\api-keys.yaml"`. Keep credentials in a directory accessible only to the intended Windows account and administrators. Windows uses filesystem access control lists for these permissions.
+
 Keep the complete generated template and fill only the providers you intend to use. Some providers require more than one field:
 
 ```yaml

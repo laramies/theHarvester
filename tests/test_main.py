@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 import sys
 import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
@@ -88,6 +89,38 @@ async def test_cli_rejects_removed_dns_server_flag(
 
     assert exit_info.value.code == 2
     assert f'unrecognized arguments: {option} 192.0.2.53' in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ('filename', 'directory', 'stem'),
+    [
+        ('LPT1.report', 'cwd', '_LPT1' if os.name == 'nt' else 'LPT1'),
+        (os.path.join('~', '..', 'report'), 'home', 'report'),
+        ('~/report', 'home', 'report'),
+        ('regular.report', 'cwd', 'regular'),
+    ],
+)
+def test_cli_writes_reports_to_the_expected_directory(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, filename: str, directory: str, stem: str
+) -> None:
+    home = tmp_path / 'home'
+    home.mkdir()
+    cwd = tmp_path / 'cwd'
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    monkeypatch.setenv('HOME', str(home))
+    monkeypatch.setenv('USERPROFILE', str(home))
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    monkeypatch.setattr(theharvester_main, 'run_source_jobs', AsyncMock(return_value=()))
+    monkeypatch.setattr(sys, 'argv', ['theHarvester', '-d', 'example.test', '-b', 'crtsh', '--quiet', '-f', filename])
+
+    with pytest.raises(SystemExit) as exit_info:
+        asyncio.run(theharvester_main.start())
+
+    assert exit_info.value.code == 0
+    assert {report.relative_to(tmp_path).as_posix() for report in tmp_path.glob('*/*')} == {
+        f'{directory}/{stem}.{suffix}' for suffix in ('json', 'jsonl', 'xml')
+    }
 
 
 def test_append_unique_host_deduplicates_without_list_scans() -> None:

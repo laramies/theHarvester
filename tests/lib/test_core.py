@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import ssl
 import stat
 from concurrent.futures import ThreadPoolExecutor
@@ -29,7 +30,8 @@ from theHarvester.lib.source_catalog import SOURCE_SPECS, ActivityClass, resolve
 
 @pytest.fixture(autouse=True)
 def mock_environ(monkeypatch, tmp_path: Path):
-    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
 
 
 def test_email_capability_expands_to_email_sources() -> None:
@@ -163,30 +165,32 @@ def test_read_config_searches_config_dirs(
     assert f"Read {file.name} from {file}" in caplog.messages
 
 
-@pytest.mark.parametrize("name", ("api-keys", "proxies"))
-def test_read_config_copies_default_to_home(name: str, capsys):
+@pytest.mark.parametrize('name', ['api-keys', 'proxies'])
+def test_read_config_copies_default_to_home(name: str, capsys, tmp_path: Path):
     configure_logging(verbose=False)
-    file = Path(f"~/.theHarvester/{name}.yaml").expanduser()
+    file = tmp_path / '.theHarvester' / f'{name}.yaml'
     config_files = [d.expanduser() / file.name for d in CONFIG_DIRS]
     side_effect = mock_read_text({f: FileNotFoundError() for f in config_files})
 
     with mock.patch("pathlib.Path.read_text", autospec=True, side_effect=side_effect):
-        got = Core.api_keys() if name == "api-keys" else Core.proxy_list()
+        got = Core.api_keys() if name == 'api-keys' else Core.proxy_list()
 
-    default = yaml.safe_load((DATA_DIR / file.name).read_text())
+    default_text = (DATA_DIR / file.name).read_text(encoding='utf-8')
+    default = yaml.safe_load(default_text)
     expected = (
-        default["apikeys"]
-        if name == "api-keys"
+        default['apikeys']
+        if name == 'api-keys'
         else {
-            "http": [f"http://{h}" for h in default["http"]] if default.get("http") else [],
-            "socks5": [f"socks5://{h}" for h in default["socks5"]] if default.get("socks5") else [],
+            'http': [f'http://{h}' for h in default['http']] if default.get('http') else [],
+            'socks5': [f'socks5://{h}' for h in default['socks5']] if default.get('socks5') else [],
         }
     )
     assert got == expected
-    assert f"Created default {file.name} at {file}" in capsys.readouterr().out
-    assert file.exists()
-    assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
-    assert stat.S_IMODE(file.stat().st_mode) == 0o600
+    assert f'Created default {file.name} at {file}' in capsys.readouterr().out
+    assert file.read_text(encoding='utf-8') == default_text
+    if os.name == 'posix':
+        assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
 
 
 def test_read_config_concurrent_first_use_publishes_one_complete_file(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,9 +217,10 @@ def test_read_config_concurrent_first_use_publishes_one_complete_file(monkeypatc
     with ThreadPoolExecutor(max_workers=2) as executor:
         configs = list(executor.map(lambda _index: Core._read_config('api-keys.yaml'), range(2)))
 
-    assert configs == [(DATA_DIR / 'api-keys.yaml').read_text()] * 2
-    assert destination.read_text() == configs[0]
-    assert stat.S_IMODE(destination.stat().st_mode) == 0o600
+    assert configs == [(DATA_DIR / 'api-keys.yaml').read_text(encoding='utf-8')] * 2
+    assert destination.read_text(encoding='utf-8') == configs[0]
+    if os.name == 'posix':
+        assert stat.S_IMODE(destination.stat().st_mode) == 0o600
     assert list(destination.parent.glob(f'.{destination.name}.*')) == []
 
 
