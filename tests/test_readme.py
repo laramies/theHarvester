@@ -229,7 +229,7 @@ def test_wiki_examples_use_copy_safe_operator_language() -> None:
 
 
 def test_readme_architecture_diagrams_are_local_and_accessible() -> None:
-    readme = Path('README.md').read_text()
+    readme = Path('README.md').read_text(encoding='utf-8')
     diagrams = (
         (
             'theHarvester discovery routes and enrichment',
@@ -246,9 +246,10 @@ def test_readme_architecture_diagrams_are_local_and_accessible() -> None:
     )
 
     for alt, svg, slug, expected_text in diagrams:
-        svg_text = svg.read_text()
-        source_text = svg.with_suffix('.html').read_text()
-        assert f'[![{alt}]({svg})]({svg})' in readme
+        svg_text = svg.read_text(encoding='utf-8')
+        source_text = svg.with_suffix('.html').read_text(encoding='utf-8')
+        svg_url = svg.as_posix()
+        assert f'[![{alt}]({svg_url})]({svg_url})' in readme
         assert 'role="img"' in svg_text
         assert f'<title id="{slug}-title">' in svg_text
         assert f'<desc id="{slug}-desc">' in svg_text
@@ -258,8 +259,8 @@ def test_readme_architecture_diagrams_are_local_and_accessible() -> None:
         assert all(text in svg_text for text in expected_text)
         assert svg_text.removeprefix('<?xml version="1.0" encoding="UTF-8"?>\n') in source_text
 
-    run_diagram = diagrams[0][1].read_text()
-    harvestview_diagram = diagrams[1][1].read_text()
+    run_diagram = diagrams[0][1].read_text(encoding='utf-8')
+    harvestview_diagram = diagrams[1][1].read_text(encoding='utf-8')
     assert all(activity in run_diagram for activity in ('P0', 'P1', 'P2'))
     assert 'COMPLETED · PARTIAL · FAILED' in run_diagram
     assert 'RATE-LIMITED · SKIPPED' in run_diagram
@@ -328,14 +329,14 @@ def test_wiki_diagrams_are_local_accessible_and_used_deliberately() -> None:
     )
 
     for page, alt, svg, slug, expected_text in diagrams:
-        svg_text = svg.read_text()
-        assert f'![{alt}]({raw_root}{svg})' in page.read_text()
+        svg_text = svg.read_text(encoding='utf-8')
+        assert f'![{alt}]({raw_root}{svg.as_posix()})' in page.read_text(encoding='utf-8')
         assert 'role="img"' in svg_text
         assert f'<title id="{slug}-title">' in svg_text
         assert f'<desc id="{slug}-desc">' in svg_text
         assert all(text in svg_text for text in expected_text)
 
-    assert '```mermaid' not in Path('docs/wiki/Virtual-Host-Discovery.md').read_text()
+    assert '```mermaid' not in Path('docs/wiki/Virtual-Host-Discovery.md').read_text(encoding='utf-8')
 
 
 def test_virtual_host_wiki_examples_match_the_structured_result_contract() -> None:

@@ -5,6 +5,7 @@ import inspect
 import json
 import os
 import sqlite3
+import stat
 import sys
 import time
 from datetime import UTC, datetime
@@ -22,6 +23,7 @@ def test_run_paths_use_one_expanded_database_and_artifact_root(tmp_path, monkeyp
     from theHarvester.lib.api.run_store import RunStore
 
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     monkeypatch.setenv('THEHARVESTER_RUN_DB', '~/state/runs.sqlite')
     monkeypatch.delenv('THEHARVESTER_RUN_ARTIFACTS', raising=False)
 
@@ -34,10 +36,14 @@ def test_run_paths_use_one_expanded_database_and_artifact_root(tmp_path, monkeyp
 def test_run_store_does_not_change_caller_owned_directory_permissions(tmp_path) -> None:
     from theHarvester.lib.api.run_store import RunStore
 
-    tmp_path.chmod(0o755)
+    if os.name == 'posix':
+        tmp_path.chmod(0o755)
+        expected_mode = 0o755
+    else:
+        expected_mode = stat.S_IMODE(tmp_path.stat().st_mode)
     asyncio.run(RunStore(tmp_path / 'runs.sqlite').initialize())
 
-    assert os.stat(tmp_path).st_mode & 0o777 == 0o755
+    assert stat.S_IMODE(tmp_path.stat().st_mode) == expected_mode
 
 
 def test_run_history_is_bounded_without_loading_completed_evidence(tmp_path, monkeypatch) -> None:
