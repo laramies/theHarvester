@@ -14,7 +14,6 @@ class Parser:
             .replace('<b>', '')
             .replace('</b>', '')
             .replace('</em>', '')
-            .replace('%3a', '')
             .replace('<strong>', '')
             .replace('</strong>', '')
             .replace('<wbr>', '')
@@ -28,6 +27,7 @@ class Parser:
             '=',
             ';',
             '&',
+            '%3a',
             '%3A',
             '%3D',
             '%3C',
