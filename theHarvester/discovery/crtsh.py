@@ -42,7 +42,7 @@ class SearchCrtsh:
                 logger.info(f'No valid response from crt.sh after {max_attempts} attempts.')
                 return [], SourceExecutionReport('failed', failure_reason)
 
-            data = set([(dct['name_value'][2:] if dct['name_value'][:2] == '*.' else dct['name_value']) for dct in response])
+            data = {name.removeprefix('*.') for dct in response for name in dct['name_value'].split()}
             data = {domain for domain in data if domain[0] != '*'}
         except KeyError as ke:
             logger.info(f'Missing expected key in response: {ke}')
