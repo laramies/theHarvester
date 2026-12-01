@@ -101,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
-- Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now read UTF-8 consistently while retaining support for the local encoding.
+- Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now use UTF-8 first and fall back to the system encoding if UTF-8 decoding fails.
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
 - Wrote legacy XML reports in UTF-8 on all platforms and restored the CLI's display of newly found rows after DNS brute force.
 - Preserved provider HTTP, transport, and malformed-response failures in saved source outcomes so incomplete collection remains uncertain in hostname comparisons; restored JSON response decoding for DeHashed and Leak-Lookup.

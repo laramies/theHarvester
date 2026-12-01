@@ -6,7 +6,7 @@ theHarvester reads `api-keys.yaml` and `proxies.yaml` from the first matching di
 2. `/etc/theHarvester/`
 3. `/usr/local/etc/theHarvester/`
 
-If no file exists, theHarvester creates the default template under `~/.theHarvester/`.
+If no file exists, theHarvester creates the default template under `~/.theHarvester/`. Save configuration files as UTF-8. The reader uses the system encoding only if UTF-8 decoding fails. If a legacy file contains non-ASCII values, open it in its original encoding and save it as UTF-8 to preserve those values.
 
 ## Provider credentials
 
