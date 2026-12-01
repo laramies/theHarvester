@@ -74,6 +74,14 @@ class TestCrtshSearch:
         assert set(await search.get_hostnames()) == {'a.example.com', 'b.example.com', 'c.example.com', 'd.example.com'}
 
     @pytest.mark.asyncio
+    async def test_bare_wildcard_line_is_dropped(self, monkeypatch):
+        _patch_fetch(monkeypatch, [{'name_value': 'a.example.test\n*.\nb.example.test'}])
+        search = crtsh.SearchCrtsh('example.test')
+        report = await search.process()
+        assert report is None
+        assert set(await search.get_hostnames()) == {'a.example.test', 'b.example.test'}
+
+    @pytest.mark.asyncio
     async def test_numeric_prefixed_entries_are_preserved(self, monkeypatch):
         _patch_fetch(monkeypatch, [{'name_value': '1234.example.com'}, {'name_value': 'good.example.com'}])
         search = crtsh.SearchCrtsh('example.com')

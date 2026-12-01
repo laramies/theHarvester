@@ -43,7 +43,7 @@ class SearchCrtsh:
                 return [], SourceExecutionReport('failed', failure_reason)
 
             data = {name.removeprefix('*.') for dct in response for name in dct['name_value'].split()}
-            data = {domain for domain in data if domain[0] != '*'}
+            data = {domain for domain in data if domain and domain[0] != '*'}
         except KeyError as ke:
             logger.info(f'Missing expected key in response: {ke}')
             return [], SourceExecutionReport('failed', 'invalid-response')
