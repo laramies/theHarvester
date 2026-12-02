@@ -11,6 +11,7 @@ from theHarvester.discovery.constants import MissingKey
 from theHarvester.lib.configuration import InMemoryCredentialAdapter
 from theHarvester.lib.core import FetcherResponse, ResponseStreamError
 from theHarvester.lib.source_execution import SourceExecutionReport
+from theHarvester.lib.source_runner import SourceRequest, run_source
 
 NEXT_PAGE = 'https://www.google.com/search?q=site%3Aexample.com&start=10'
 
@@ -413,6 +414,36 @@ async def test_searchapi_rejects_non_string_evidence_fields(
 
     assert await search.process() == SourceExecutionReport('failed', 'invalid-response')
     assert search.totalresults == ''
+
+
+@pytest.mark.parametrize(
+    'bad_row',
+    [
+        'invalid',
+        {**_result(1), 'snippet': {'invalid': True}},
+        {**_result(1), 'snippet': False},
+        {**_result(1), 'link': 'https://[broken.example.com/'},
+    ],
+    ids=['non-object-row', 'object-field', 'false-field', 'malformed-link'],
+)
+@pytest.mark.asyncio
+async def test_searchapi_preserves_valid_rows_on_a_malformed_page(
+    monkeypatch: pytest.MonkeyPatch, searchapi_credentials: InMemoryCredentialAdapter, bad_row: Any
+) -> None:
+    page = _response([_result(0), bad_row, _result(2)], next_page=None)
+    responses = iter([page, _no_results()])
+
+    async def fake_fetch(*_args: Any, **_kwargs: Any) -> FetcherResponse:
+        return next(responses)
+
+    monkeypatch.setattr(searchapisearch, 'FileSystemCredentialAdapter', lambda: searchapi_credentials)
+    monkeypatch.setattr(searchapisearch.AsyncFetcher, 'fetch_json', fake_fetch)
+
+    outcome = await run_source(SourceRequest('searchapi', 'example.com', 10, 0, False, True))
+
+    assert {observation.value for observation in outcome.observations} == {'host-0.example.com', 'host-2.example.com'}
+    assert outcome.execution.status == 'partial'
+    assert outcome.execution.stop_reason == 'invalid-response'
 
 
 @pytest.mark.asyncio

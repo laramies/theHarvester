@@ -121,23 +121,30 @@ class SearchSearchApi:
                         break
                     if not isinstance(rows, list):
                         return SourceExecutionReport('failed', 'invalid-response')
-                    if any(not isinstance(row, dict) for row in rows):
-                        return SourceExecutionReport('failed', 'invalid-response')
-
                     if not rows:
                         break
 
+                    malformed_row = False
                     for row in rows:
+                        if not isinstance(row, dict) or any(
+                            not isinstance(row.get(field), str | None)
+                            for field in ('title', 'snippet', 'link', 'domain', 'displayed_link')
+                        ):
+                            malformed_row = True
+                            continue
                         title = row.get('title') or ''
                         snippet = row.get('snippet') or ''
                         link = row.get('link') or ''
                         domain = row.get('domain') or ''
                         displayed_link = row.get('displayed_link') or ''
-                        if not all(isinstance(value, str) for value in (title, snippet, link, domain, displayed_link)):
-                            return SourceExecutionReport('failed', 'invalid-response')
                         if not link and not domain:
                             continue
-                        if self._is_google_redirect(link):
+                        try:
+                            google_redirect = self._is_google_redirect(link)
+                        except ValueError:
+                            malformed_row = True
+                            continue
+                        if google_redirect:
                             # The redirect token changes between requests, so the
                             # displayed link (or the domain) identifies the row, and
                             # the google.com address never becomes evidence.
@@ -170,6 +177,8 @@ class SearchSearchApi:
                                 'displayed_link': displayed_link,
                             }
                         )
+                    if malformed_row:
+                        return SourceExecutionReport('failed', 'invalid-response')
                     if self.limit is not None and len(self.results) >= self.limit:
                         # The allowance is full, but whether the run is complete
                         # still depends on whether an earlier query hit the page
