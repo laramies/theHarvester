@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import stat
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
@@ -350,8 +351,7 @@ def test_run_now_rejects_an_unavailable_worker_without_creating_runs(tmp_path, m
 def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypatch) -> None:
     from pydantic import ValidationError
 
-    from theHarvester.lib.api import api
-    from theHarvester.lib.api import schedule_service
+    from theHarvester.lib.api import api, schedule_service
 
     monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
     monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
@@ -469,37 +469,61 @@ def test_schedule_validation_rejects_blank_names_duplicates_and_invalid_target_t
         ScheduleCreate.model_validate(payload)
 
 
-def test_schedule_database_rejects_symlinks_and_is_private(tmp_path, monkeypatch) -> None:
-    from theHarvester.lib.api.schedule_store import ScheduleStore, ScheduleStoreError
+def test_schedule_database_rejects_symlinks(tmp_path, monkeypatch, file_symlink) -> None:
+    from theHarvester.lib.api.schedule_store import ScheduleStore, ScheduleStoreError, dispose_schedule_databases
 
     real_database = tmp_path / 'real.sqlite'
     real_database.touch()
     linked_database = tmp_path / 'linked.sqlite'
-    linked_database.symlink_to(real_database)
+    file_symlink(linked_database, real_database)
 
     monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(linked_database))
-    with pytest.raises(ScheduleStoreError, match='Refusing symlinked schedule database'):
-        asyncio.run(ScheduleStore().initialize())
+
+    async def scenario() -> None:
+        try:
+            with pytest.raises(ScheduleStoreError, match='Refusing symlinked schedule database'):
+                await ScheduleStore().initialize()
+        finally:
+            await dispose_schedule_databases()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.skipif(os.name != 'posix', reason='requires POSIX owner-only file mode bits')
+def test_schedule_database_is_private(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api.schedule_store import ScheduleStore, dispose_schedule_databases
 
     private_database = tmp_path / 'private.sqlite'
     monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(private_database))
-    asyncio.run(ScheduleStore().initialize())
+
+    async def scenario() -> None:
+        try:
+            await ScheduleStore().initialize()
+        finally:
+            await dispose_schedule_databases()
+
+    asyncio.run(scenario())
     assert stat.S_IMODE(private_database.stat().st_mode) == 0o600
 
 
-def test_schedule_database_rechecks_symlink_before_each_connection(tmp_path) -> None:
-    from theHarvester.lib.api.schedule_store import ScheduleStore, ScheduleStoreError
+def test_schedule_database_rechecks_symlink_before_each_connection(tmp_path, file_symlink) -> None:
+    from theHarvester.lib.api.schedule_store import ScheduleStore, ScheduleStoreError, dispose_schedule_databases
 
     async def scenario() -> None:
         store = ScheduleStore(tmp_path / 'runs.sqlite')
         database = store.database
         original_database = tmp_path / 'original.sqlite'
-        await store.initialize()
-        database.rename(original_database)
-        database.symlink_to(original_database)
+        try:
+            await store.initialize()
+            # Release idle file handles so Windows can rename the file while the store remains initialized.
+            await store._database.engine.dispose()
+            database.rename(original_database)
+            file_symlink(database, original_database)
 
-        with pytest.raises(ScheduleStoreError, match='Refusing symlinked schedule database'):
-            await store.list_schedules()
+            with pytest.raises(ScheduleStoreError, match='Refusing symlinked schedule database'):
+                await store.list_schedules()
+        finally:
+            await dispose_schedule_databases()
 
     asyncio.run(scenario())
 

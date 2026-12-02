@@ -6,7 +6,7 @@ theHarvester reads `api-keys.yaml` and `proxies.yaml` from the first matching di
 2. `/etc/theHarvester/`
 3. `/usr/local/etc/theHarvester/`
 
-If no file exists, theHarvester creates the default template under `~/.theHarvester/`.
+If no file exists, theHarvester creates the default template under `~/.theHarvester/`. Save configuration files as UTF-8. The reader uses the system encoding only if UTF-8 decoding fails. If a legacy file contains non-ASCII values, open it in its original encoding and save it as UTF-8 to preserve those values.
 
 ## Provider credentials
 
@@ -16,6 +16,8 @@ Run theHarvester once to create the user configuration, then edit:
 vi ~/.theHarvester/api-keys.yaml
 chmod 600 ~/.theHarvester/api-keys.yaml
 ```
+
+On Windows, open the user configuration from PowerShell with `notepad "$env:USERPROFILE\.theHarvester\api-keys.yaml"`. Keep credentials in a directory accessible only to the intended Windows account and administrators. Windows uses filesystem access control lists for these permissions.
 
 Keep the complete generated template and fill only the providers you intend to use. Some providers require more than one field:
 

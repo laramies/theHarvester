@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import stat
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
@@ -420,6 +421,12 @@ def test_screenshot_path_uses_the_target_host_and_port(tmp_path: Path, target: s
     assert screenshotter.screenshot_path(target) == tmp_path / filename
 
 
+def test_screenshot_path_handles_a_windows_device_name(tmp_path: Path) -> None:
+    expected = '_con.example.test_8443.png' if os.name == 'nt' else 'con.example.test_8443.png'
+
+    assert ScreenShotter(str(tmp_path)).screenshot_path('https://con.example.test:8443') == tmp_path / expected
+
+
 @pytest.mark.parametrize(
     ('target', 'response_url', 'request_url'),
     [
@@ -564,7 +571,7 @@ async def test_screenshot_visit_uses_an_http_proxy(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_screenshot_capture_is_owner_only(tmp_path, monkeypatch) -> None:
+async def test_screenshot_capture_writes_file_with_private_posix_mode(tmp_path, monkeypatch) -> None:
     class Page:
         async def goto(self, *_args, **_kwargs):
             return None
@@ -608,4 +615,7 @@ async def test_screenshot_capture_is_owner_only(tmp_path, monkeypatch) -> None:
 
     await ScreenShotter(str(tmp_path)).take_screenshot('example.com')
 
-    assert stat.S_IMODE((tmp_path / 'example.com.png').stat().st_mode) == 0o600
+    screenshot_path = tmp_path / 'example.com.png'
+    assert screenshot_path.read_bytes() == b'png'
+    if os.name == 'posix':
+        assert stat.S_IMODE(screenshot_path.stat().st_mode) == 0o600

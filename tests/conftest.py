@@ -3,9 +3,11 @@ from __future__ import annotations
 import ipaddress
 import os
 import socket
+import ssl
 from typing import Any
 
 import pytest
+import trustme
 
 NETWORK_GUARD = pytest.StashKey[pytest.MonkeyPatch]()
 PROVIDER_CONTRACT_SOURCES = pytest.StashKey[tuple[str, ...]]()
@@ -38,6 +40,14 @@ def pytest_addoption(parser: pytest.Parser) -> None:
 @pytest.fixture
 def live_test_domain() -> str:
     return os.environ.get('SMOKE_TEST_DOMAIN', 'mozilla.org')
+
+
+@pytest.fixture
+def tls_server_context() -> ssl.SSLContext:
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    certificate = trustme.CA().issue_cert('127.0.0.1', 'example.com')
+    certificate.configure_cert(context)
+    return context
 
 
 @pytest.fixture

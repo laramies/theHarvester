@@ -2,11 +2,9 @@ import asyncio
 import logging
 import math
 import ssl
-import subprocess
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import pytest
 
@@ -69,35 +67,6 @@ async def local_server(
     finally:
         server.close()
         await server.wait_closed()
-
-
-@pytest.fixture(scope='module')
-def tls_cert_chain(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    tls_directory = tmp_path_factory.mktemp('vhost-tls')
-    certificate = tls_directory / 'certificate.pem'
-    private_key = tls_directory / 'private-key.pem'
-    subprocess.run(
-        [
-            'openssl',
-            'req',
-            '-x509',
-            '-newkey',
-            'rsa:2048',
-            '-nodes',
-            '-sha256',
-            '-days',
-            '1',
-            '-subj',
-            '/CN=example.com',
-            '-keyout',
-            str(private_key),
-            '-out',
-            str(certificate),
-        ],
-        check=True,
-        capture_output=True,
-    )
-    return certificate, private_key
 
 
 def response(
@@ -1165,11 +1134,7 @@ async def test_discovery_records_redirects_without_following_them() -> None:
 
 
 @pytest.mark.asyncio
-async def test_https_discovery_does_not_retry_with_verification_disabled(
-    tls_cert_chain: tuple[Path, Path],
-) -> None:
-    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_context.load_cert_chain(*tls_cert_chain)
+async def test_https_discovery_does_not_retry_with_verification_disabled(tls_server_context: ssl.SSLContext) -> None:
     received_requests = 0
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -1179,7 +1144,7 @@ async def test_https_discovery_does_not_retry_with_verification_disabled(
         writer.close()
         await writer.wait_closed()
 
-    async with local_server(handle, ssl_context=server_context) as port:
+    async with local_server(handle, ssl_context=tls_server_context) as port:
         request = VirtualHostRequest(
             endpoint=f'https://127.0.0.1:{port}/',
             scope='example.com',
@@ -1197,18 +1162,14 @@ async def test_https_discovery_does_not_retry_with_verification_disabled(
 
 
 @pytest.mark.asyncio
-async def test_https_discovery_aligns_each_candidate_sni_and_host(
-    tls_cert_chain: tuple[Path, Path],
-) -> None:
-    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    server_context.load_cert_chain(*tls_cert_chain)
+async def test_https_discovery_aligns_each_candidate_sni_and_host(tls_server_context: ssl.SSLContext) -> None:
     server_names: dict[int, str | None] = {}
     received: list[tuple[str, str | None]] = []
 
     def record_server_name(ssl_object: ssl.SSLObject, server_name: str | None, _context: ssl.SSLContext) -> None:
         server_names[id(ssl_object)] = server_name
 
-    server_context.sni_callback = record_server_name
+    tls_server_context.sni_callback = record_server_name
 
     async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         host = await read_host(reader)
@@ -1217,7 +1178,7 @@ async def test_https_discovery_aligns_each_candidate_sni_and_host(
         status = b'401 Unauthorized' if host.startswith('admin.') or host.startswith('portal.') else b'200 OK'
         await write_response(writer, status=status)
 
-    async with local_server(handle, ssl_context=server_context) as port:
+    async with local_server(handle, ssl_context=tls_server_context) as port:
         request = VirtualHostRequest(
             endpoint=f'https://127.0.0.1:{port}/',
             scope='example.com',
