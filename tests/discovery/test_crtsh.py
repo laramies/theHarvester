@@ -4,6 +4,7 @@ import pytest
 
 from theHarvester.discovery import crtsh
 from theHarvester.lib.core import FetcherResponse
+from theHarvester.lib.source_runner import SourceRequest, run_source
 
 
 def _patch_fetch(monkeypatch, payload):
@@ -61,6 +62,25 @@ class TestCrtshSearch:
         report = await search.process()
         assert report is None
         assert set(await search.get_hostnames()) == {'a.example.com', 'b.example.com'}
+
+    @pytest.mark.asyncio
+    async def test_multiline_name_value_strips_wildcard_on_every_line(self, monkeypatch):
+        _patch_fetch(
+            monkeypatch,
+            [{'name_value': 'a.example.com\n*.b.example.com'}, {'name_value': '*.c.example.com\n*.d.example.com'}],
+        )
+        search = crtsh.SearchCrtsh('example.com')
+        report = await search.process()
+        assert report is None
+        assert set(await search.get_hostnames()) == {'a.example.com', 'b.example.com', 'c.example.com', 'd.example.com'}
+
+    @pytest.mark.asyncio
+    async def test_bare_wildcard_line_is_dropped(self, monkeypatch):
+        _patch_fetch(monkeypatch, [{'name_value': 'a.example.test\n*.\nb.example.test'}])
+        search = crtsh.SearchCrtsh('example.test')
+        report = await search.process()
+        assert report is None
+        assert set(await search.get_hostnames()) == {'a.example.test', 'b.example.test'}
 
     @pytest.mark.asyncio
     async def test_numeric_prefixed_entries_are_preserved(self, monkeypatch):
@@ -171,6 +191,23 @@ class TestCrtshSearch:
 
 
 class TestCrtshIntegration:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('payload', 'status', 'reason'),
+        [
+            pytest.param([{'name_value': '*.'}], 'failed', 'invalid-response', id='bare-wildcard-only'),
+            pytest.param([], 'completed', 'no-results', id='empty-response'),
+        ],
+    )
+    async def test_source_outcome_with_no_hostnames(self, monkeypatch, payload, status, reason):
+        _patch_fetch(monkeypatch, payload)
+        outcome = await run_source(SourceRequest('crtsh', 'example.test', 10, 0, False, True))
+
+        assert outcome.execution.status == status
+        assert outcome.execution.stop_reason == reason
+        assert outcome.execution.result_count == 0
+        assert outcome.observations == ()
+
     def test_source_catalog_lists_crtsh(self):
         from theHarvester.lib.source_catalog import SOURCE_SPECS
 
