@@ -16,7 +16,6 @@ class SearchCrtsh:
         self.proxy = False
 
     async def do_search(self) -> tuple[list, SourceExecutionReport | None]:
-        data: set = set()
         url = f'https://crt.sh/?q=%25.{self.word}&exclude=expired&deduplicate=Y&output=json'
         response = None
         failure_reason = 'transport-error'
@@ -44,18 +43,15 @@ class SearchCrtsh:
 
             data = {name.removeprefix('*.') for dct in response for name in dct['name_value'].split()}
             data = {domain for domain in data if domain and domain[0] != '*'}
+            if response and not data:
+                return [], SourceExecutionReport('failed', 'invalid-response')
         except KeyError as ke:
             logger.info(f'Missing expected key in response: {ke}')
             return [], SourceExecutionReport('failed', 'invalid-response')
         except Exception as e:
             logger.info(f'Unexpected error: {e}')
             return [], SourceExecutionReport('failed', 'unexpected-error')
-        clean: list = []
-        for x in data:
-            pre = x.split()
-            for y in pre:
-                clean.append(y)
-        return clean, None
+        return list(data), None
 
     async def process(self, proxy: bool = False) -> SourceExecutionReport | None:
         self.proxy = proxy
