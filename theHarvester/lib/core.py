@@ -450,7 +450,9 @@ class Core:
 
     @staticmethod
     def profundis_settings() -> tuple[Any, Any]:
-        config = Core.api_keys().get('profundis') or {}
+        config = Core.api_keys().get('profundis')
+        if not isinstance(config, dict):
+            config = {}
         return config.get('key'), config.get('max_credits', 10)
 
     @staticmethod

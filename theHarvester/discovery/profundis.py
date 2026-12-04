@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from typing import Literal
 
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.discovery.provider_response import provider_http_error
@@ -27,7 +28,7 @@ class SearchProfundis:
         self.totalhosts: set[str] = set()
 
     @staticmethod
-    def _control(line: str) -> SourceExecutionReport | None:
+    def _control(line: str) -> SourceExecutionReport | Literal['final-credits'] | None:
         try:
             record = json.loads(line)
         except ValueError, RecursionError:
@@ -49,13 +50,21 @@ class SearchProfundis:
                     return SourceExecutionReport('failed', 'invalid-response')
                 return SourceExecutionReport('partial', 'incomplete-enumeration') if partial else None
             case 'credits':
-                return SourceExecutionReport('partial', 'credit-limit') if record.get('capped') is True else None
+                if record.get('capped') is True:
+                    return SourceExecutionReport('partial', 'credit-limit')
+                if 'credits_charged' not in record:
+                    return None
+                charged = record['credits_charged']
+                if type(charged) is not int or charged < 0:
+                    return SourceExecutionReport('failed', 'invalid-response')
+                return 'final-credits'
             case _:
                 return SourceExecutionReport('failed', 'invalid-response')
 
     async def process(self, proxy: bool = False) -> SourceExecutionReport | None:
         report = None
         truncated = False
+        saw_final_credits = False
         try:
             async with AsyncFetcher.stream_records(
                 self.URL,
@@ -77,7 +86,10 @@ class SearchProfundis:
                     if not line:
                         continue
                     if line.startswith(('{', '[')):
-                        if control := self._control(line):
+                        control = self._control(line)
+                        if control == 'final-credits':
+                            saw_final_credits = True
+                        elif control is not None:
                             if report is None or control.status == 'failed' or report.stop_reason == 'incomplete-enumeration':
                                 report = control
                         continue
@@ -98,6 +110,8 @@ class SearchProfundis:
             return SourceExecutionReport('failed', error.reason)
         if report is not None:
             return report
+        if not saw_final_credits:
+            return SourceExecutionReport('failed', 'invalid-response')
         if truncated:
             return SourceExecutionReport('completed', 'result-limit')
         return None
