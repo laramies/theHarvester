@@ -449,12 +449,19 @@ class Core:
         return Core._api_key_value('pentestTools')
 
     @staticmethod
-    def profundis_key() -> str:
-        return Core._api_key_value('profundis')
+    def profundis_settings() -> tuple[Any, Any]:
+        config = Core.api_keys().get('profundis')
+        if not isinstance(config, dict):
+            config = {}
+        return config.get('key'), config.get('max_credits', 10)
+
+    @staticmethod
+    def profundis_key() -> str | None:
+        return Core.profundis_settings()[0]
 
     @staticmethod
     def profundis_max_credits() -> Any:
-        return Core.api_keys()['profundis'].get('max_credits', 10)
+        return Core.profundis_settings()[1]
 
     @staticmethod
     def projectdiscovery_key() -> str:
