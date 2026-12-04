@@ -53,8 +53,7 @@ def test_importing_core_does_not_access_configuration_files(tmp_path: Path) -> N
         assert len(configuration_accesses) == access_count
         """
     )
-    environment = os.environ.copy()
-    environment['HOME'] = str(tmp_path)
+    environment = {**os.environ, 'HOME': str(tmp_path), 'USERPROFILE': str(tmp_path)}
 
     result = subprocess.run(
         [sys.executable, '-c', script],
@@ -74,6 +73,7 @@ def configuration_environment(
     tmp_path: Path,
 ) -> ConfigurationEnvironment:
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     import theHarvester.lib.core as core_module
 
     directories = [tmp_path / name for name in ('user', 'system', 'local')]
@@ -182,6 +182,26 @@ def test_brave_key_returns_configured_value(
     )
 
     assert core.brave_key() == 'brave-key'
+
+
+@pytest.mark.parametrize('file_encoding', ['utf-8', 'cp1252'])
+def test_api_keys_support_utf8_and_legacy_locale_encoding(
+    monkeypatch: pytest.MonkeyPatch,
+    configuration_environment: ConfigurationEnvironment,
+    file_encoding: str,
+) -> None:
+    config_path = configuration_environment.directories[0] / 'api-keys.yaml'
+    config_path.write_text('apikeys:\n  brave:\n    key: clé-de-test\n', encoding=file_encoding)
+    read_text = Path.read_text
+
+    def read_text_with_legacy_locale(path: Path, encoding: str | None = None) -> str:
+        if path == config_path and encoding in {None, 'locale'}:
+            encoding = 'cp1252'
+        return read_text(path, encoding=encoding)
+
+    monkeypatch.setattr(Path, 'read_text', read_text_with_legacy_locale)
+
+    assert configuration_environment.core.brave_key() == 'clé-de-test'
 
 
 @pytest.mark.parametrize(

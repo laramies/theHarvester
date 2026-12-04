@@ -46,6 +46,18 @@ def test_routine_ci_is_read_only_and_offline() -> None:
     assert routine_job['strategy']['matrix']['python-version'] == ['3.14']
 
 
+def test_windows_runs_the_default_suite_on_pull_requests_to_dev() -> None:
+    workflow = _workflow(WORKFLOW_DIR / 'windows-tests.yml')
+    assert workflow['on'] == {'pull_request': {'branches': ['dev']}}
+    assert workflow['permissions'] == {'contents': 'read'}
+    job = workflow['jobs']['pytest']
+    assert job['runs-on'] == 'windows-2025'
+    assert [step['run'] for step in job['steps'] if 'run' in step] == [
+        'uv sync --frozen --all-groups',
+        'uv run --no-sync pytest',
+    ]
+
+
 def test_release_validation_is_manual_and_composes_existing_checks() -> None:
     workflow = _workflow(RELEASE_WORKFLOW_PATH)
 

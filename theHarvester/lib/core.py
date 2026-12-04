@@ -47,6 +47,14 @@ StreamFraming = Literal['ndjson', 'sse']
 _SELECTED_PROXY: ContextVar[tuple[str, str] | None] = ContextVar('selected_proxy', default=None)
 
 
+def _read_config_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding='utf-8')
+    except UnicodeDecodeError:
+        # Preserve configuration saved in the system's local encoding.
+        return path.read_text(encoding='locale')
+
+
 @dataclass
 class _ProxyTransportState:
     failed: bool = False
@@ -240,6 +248,7 @@ class Core:
         'projectDiscovery': ('key',),
         'rocketreach': ('key',),
         'routeviews': ('key',),
+        'searchapi': ('key',),
         'securityscorecard': ('key',),
         'securityTrails': ('key',),
         'serply': ('key',),
@@ -258,12 +267,12 @@ class Core:
         for path in CONFIG_DIRS:
             with contextlib.suppress(FileNotFoundError):
                 file = path.expanduser() / filename
-                config = file.read_text()
+                config = _read_config_text(file)
                 if not Core.quiet:
                     logger.info(f'Read {filename} from {file}')
                 return config
 
-        default = (DATA_DIR / filename).read_text()
+        default = (DATA_DIR / filename).read_text(encoding='utf-8')
         dest = CONFIG_DIRS[0].expanduser() / filename
         dest.parent.mkdir(mode=0o700, exist_ok=True)
         temporary_file = tempfile.NamedTemporaryFile(
@@ -283,7 +292,7 @@ class Core:
             try:
                 os.link(temporary_path, dest)
             except FileExistsError:
-                config = dest.read_text()
+                config = _read_config_text(dest)
                 if not Core.quiet:
                     logger.info(f'Read {filename} from {dest}')
                 return config
@@ -459,6 +468,10 @@ class Core:
     def routeviews_key() -> str | None:
         value = Core.api_keys().get('routeviews', {}).get('key')
         return value.strip() if isinstance(value, str) and value.strip() else None
+
+    @staticmethod
+    def searchapi_key() -> str:
+        return Core._api_key_value('searchapi')
 
     @staticmethod
     def securityscorecard_key() -> str:
