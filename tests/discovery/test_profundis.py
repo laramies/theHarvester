@@ -24,7 +24,7 @@ class ProviderStream:
         self.closed = False
         self.response_closed = False
         self.drained = False
-        self.headers = {"Content-Type": "text/event-stream"}
+        self.headers = {"Content-Type": "text/event-stream; charset=utf-8"}
         self.content = self
 
     async def iter_any(self):
@@ -70,7 +70,7 @@ async def test_real_transport_parses_mixed_fragmented_stream_and_exact_scope(str
     ]
     search = profundis.SearchProfundis("WWW.Example.COM.", None)
     assert await search.process() is None
-    assert await search.get_hostnames() == {"api.www.example.com", "www.example.com"}
+    assert await search.get_hostnames() == {"api.www.example.com"}
     assert stream.options[0]["X-API-KEY"] == "test-key"
     assert stream.options[0]["Accept"] == "text/event-stream"
     assert stream.options[1].total == 60
@@ -90,6 +90,32 @@ def test_missing_key(stream: ProviderStream, monkeypatch: pytest.MonkeyPatch, ke
     assert not stream.requests
 
 
+@pytest.mark.parametrize("config", [{}, {"profundis": {}}, {"profundis": None}])
+async def test_existing_config_without_profundis_key_skips_source(stream: ProviderStream, monkeypatch, config) -> None:
+    monkeypatch.setattr(core.Core, "api_keys", staticmethod(lambda: config))
+    outcome = await run_source(SourceRequest("profundis", "example.test", None, 0, False, True))
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ("skipped", "missing-credentials")
+    assert not stream.requests
+
+
+@pytest.mark.parametrize("partial", [False, True])
+async def test_current_enumeration_stream_retains_only_hostnames(stream: ProviderStream, partial: bool) -> None:
+    stream.chunks = [
+        b'{"type":"heartbeat"}\napi.example.test\nAPI.example.test.\n',
+        b'mail.eu.example.test\nunrelated.test\n',
+        b'{"type":"enumeration","partial":' + (b'true' if partial else b'false') + b',"recon_queued":true}\n',
+        b'{"type":"credits","credits_charged":10}\n',
+    ]
+    outcome = await run_source(SourceRequest("profundis", "example.test", None, 0, False, True))
+    assert {(item.kind, item.value) for item in outcome.observations} == {
+        ("hostname", "api.example.test"),
+        ("hostname", "mail.eu.example.test"),
+    }
+    assert outcome.execution.status == ("partial" if partial else "completed")
+    if partial:
+        assert outcome.execution.stop_reason == "incomplete-enumeration"
+
+
 @pytest.mark.parametrize("budget", [0, -1, 100001, True, "10", 2.5, None])
 def test_invalid_budget_fails_before_request(stream: ProviderStream, monkeypatch: pytest.MonkeyPatch, budget: Any) -> None:
     monkeypatch.setattr(core.Core, "api_keys", staticmethod(lambda: {"profundis": {"key": "test-key", "max_credits": budget}}))
@@ -106,13 +132,31 @@ def test_invalid_result_limit(stream: ProviderStream, limit: Any) -> None:
 
 
 async def test_custom_budget_and_result_limit_still_drain_control_records(stream: ProviderStream, monkeypatch) -> None:
-    monkeypatch.setattr(core.Core, "api_keys", staticmethod(lambda: {"profundis": {"key": "test-key", "max_credits": 2}}))
+    monkeypatch.setattr(core.Core, "api_keys", staticmethod(lambda: {"profundis": {"key": "test-key", "max_credits": 12}}))
     stream.chunks = [b'outside.test\na.example.test\na.example.test\nb.example.test\nc.example.test\n{"type":"credits"}\n']
     search = profundis.SearchProfundis("example.test", 2)
     report = await search.process()
     assert report.status == "completed" and report.stop_reason == "result-limit"
     assert search.totalhosts == {"a.example.test", "b.example.test"}
+    assert stream.requests[0][2]["json"]["max_credits"] == 12
+    assert stream.drained
+
+
+async def test_spending_ceiling_can_stop_before_any_name(stream: ProviderStream, monkeypatch) -> None:
+    monkeypatch.setattr(core.Core, "api_keys", staticmethod(lambda: {"profundis": {"key": "test-key", "max_credits": 2}}))
+    stream.chunks = [b'{"type":"credits","capped":true,"credits_charged":0,"max_credits":2}\n']
+    outcome = await run_source(SourceRequest("profundis", "example.test", None, 0, False, True))
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ("partial", "credit-limit")
+    assert not outcome.observations
     assert stream.requests[0][2]["json"]["max_credits"] == 2
+
+
+@pytest.mark.parametrize(("extra", "reason"), [(b"", None), (b"extra.example.test\n", "result-limit")])
+async def test_result_limit_counts_only_distinct_subdomains(stream: ProviderStream, extra: bytes, reason: str | None) -> None:
+    stream.chunks = [b"example.test\na.example.test\nA.EXAMPLE.TEST.\nother.test\n", extra, b'{"type":"credits"}\n']
+    outcome = await run_source(SourceRequest("profundis", "example.test", 1, 0, False, True))
+    assert {item.value for item in outcome.observations} == {"a.example.test"}
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ("completed", reason)
     assert stream.drained
 
 
@@ -120,7 +164,9 @@ async def test_custom_budget_and_result_limit_still_drain_control_records(stream
     ("tail", "reason"),
     [
         (b'{"type":"credits","capped":true,"max_credits":10}', "credit-limit"),
-        (b'{"type":"credits"}\n{"code":"Q2014","message":"private account detail"}', "quota-exhausted"),
+        (b'{"type":"enumeration","partial":true}\n{"type":"credits","capped":true}', "credit-limit"),
+        (b'{"type":"enumeration","partial":true}\n{"code":"Q2015"}', "usage-limit"),
+        (b'{"type":"credits"}\n{"code":"Q2014","message":"private account detail"}', "credit-or-access-blocked"),
         (b'{"code":"Q2015"}\n{"type":"credits"}', "usage-limit"),
         (b'{"error":"private account detail"}', "provider-error"),
         (b'{"notice":"private account detail"}', "provider-error"),
@@ -151,7 +197,7 @@ async def test_runner_preserves_partial_results_and_sanitizes_control_records(
         (302, "http-302"),
         (400, "http-400"),
         (401, "access-denied"),
-        (402, "quota-exhausted"),
+        (402, "credit-or-access-blocked"),
         (403, "access-denied"),
         (429, "http-429"),
         (500, "http-500"),
@@ -175,6 +221,16 @@ async def test_valid_empty_result(stream: ProviderStream, body: bytes) -> None:
     search = profundis.SearchProfundis("example.test", None)
     assert await search.process() is None
     assert not search.totalhosts
+
+
+@pytest.mark.parametrize(("status", "media_type"), [(200, "text/html"), (204, "text/event-stream")])
+async def test_non_stream_response_is_not_a_completed_lookup(stream: ProviderStream, status: int, media_type: str) -> None:
+    stream.status = status
+    stream.headers = {"Content-Type": media_type}
+    stream.chunks = []
+    outcome = await run_source(SourceRequest("profundis", "example.test", None, 0, False, True))
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ("failed", "invalid-response")
+    assert not outcome.observations and stream.response_closed
 
 
 @pytest.mark.parametrize("failure", ["setup", "body", "cancel", "size"])
