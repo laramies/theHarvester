@@ -195,25 +195,27 @@ class ScheduleDispatcher:
                     run_ids.append(dispatch.run_id)
                 else:
                     skipped_targets.append(target)
-                continue
-            run_id = dispatch.run_id
-            existing = await self.run_store.get(run_id)
-            if existing is None:
-                attempted_count += 1
-                try:
-                    run_request = RunRequest.model_validate({**template, 'target': target})
-                    await self.run_store.create(run_request, run_id=run_id)
-                except Exception as error:
-                    if isinstance(error, ValidationError):
-                        validation_errors.append(error)
-                    existing = await self.run_store.get(run_id)
-                    if existing is None:
-                        message = f'{target}: {type(error).__name__}: {error}'
-                        await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
-                        errors.append(message)
-                        continue
-            await self.schedule_store.set_dispatch_state(run_id, 'queued')
-            run_ids.append(run_id)
+            else:
+                run_id = dispatch.run_id
+                existing = await self.run_store.get(run_id)
+                failed = False
+                if existing is None:
+                    attempted_count += 1
+                    try:
+                        run_request = RunRequest.model_validate({**template, 'target': target})
+                        await self.run_store.create(run_request, run_id=run_id)
+                    except Exception as error:
+                        if isinstance(error, ValidationError):
+                            validation_errors.append(error)
+                        existing = await self.run_store.get(run_id)
+                        if existing is None:
+                            message = f'{target}: {type(error).__name__}: {error}'
+                            await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
+                            errors.append(message)
+                            failed = True
+                if not failed:
+                    await self.schedule_store.set_dispatch_state(run_id, 'queued')
+                    run_ids.append(run_id)
             if index % 100 == 0:
                 if claim_owner is not None and not await self.schedule_store.renew_claim(
                     schedule.schedule_id,
