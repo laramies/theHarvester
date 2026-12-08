@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from .run_models import RunRequest
 from .run_store import RunStore
 from .run_worker import RunWorkerService  # noqa: TC001 - runtime type-hint resolution requires this import
@@ -63,7 +65,7 @@ class ScheduleDispatcher:
             return None
         if not self.worker.enabled or not self.worker.available:
             raise RuntimeError('theHarvester execution worker is unavailable')
-        return await self._enqueue_targets(schedule, scheduled_for=utc_now_datetime())
+        return await self._enqueue_targets(schedule, scheduled_for=utc_now_datetime(), raise_on_all_invalid=True)
 
     async def dispatch_claimed(self, schedule: ScheduleResponse, owner_id: str) -> None:
         if not await self.schedule_store.renew_claim(schedule.schedule_id, owner_id):
@@ -172,10 +174,13 @@ class ScheduleDispatcher:
         *,
         scheduled_for: datetime,
         claim_owner: str | None = None,
+        raise_on_all_invalid: bool = False,
     ) -> ScheduleDispatchResponse:
         run_ids: list[str] = []
         skipped_targets: list[str] = []
         errors: list[str] = []
+        validation_errors: list[ValidationError] = []
+        attempted_count = 0
         template: dict[str, Any] = schedule.run.model_dump()
         dispatches = await self.schedule_store.reserve_dispatches(
             schedule.schedule_id,
@@ -194,10 +199,13 @@ class ScheduleDispatcher:
             run_id = dispatch.run_id
             existing = await self.run_store.get(run_id)
             if existing is None:
+                attempted_count += 1
                 try:
                     run_request = RunRequest.model_validate({**template, 'target': target})
                     await self.run_store.create(run_request, run_id=run_id)
                 except Exception as error:
+                    if isinstance(error, ValidationError):
+                        validation_errors.append(error)
                     existing = await self.run_store.get(run_id)
                     if existing is None:
                         message = f'{target}: {type(error).__name__}: {error}'
@@ -214,6 +222,14 @@ class ScheduleDispatcher:
                     raise RuntimeError('Scheduler lost its occurrence claim while enqueueing targets')
                 await asyncio.sleep(0)
 
+        if (
+            raise_on_all_invalid
+            and not run_ids
+            and not skipped_targets
+            and attempted_count > 0
+            and len(validation_errors) == attempted_count
+        ):
+            raise validation_errors[0]
         if run_ids:
             self.worker.wake()
         return ScheduleDispatchResponse(

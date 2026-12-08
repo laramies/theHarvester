@@ -1065,3 +1065,50 @@ def test_enqueue_targets_marks_invalid_target_failed_and_continues_batch(tmp_pat
         assert states['example.org'] == 'queued'
 
     asyncio.run(scenario())
+
+
+def test_dispatch_now_continues_when_one_target_fails_validation_error(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import ScheduleDispatcher
+    import theHarvester.lib.api.schedule_service as schedule_service_mod
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+
+    try:
+        RunRequest.model_validate({'target': 'example.test', 'sources': []})
+    except ValidationError as error:
+        target_error = error
+    else:  # pragma: no cover - the payload above is always invalid
+        pytest.fail('expected an invalid RunRequest payload')
+
+    async def scenario() -> None:
+        schedule_store = ScheduleStore()
+        run_store = RunStore()
+        schedule = await schedule_store.create(
+            ScheduleCreate.model_validate(_payload(targets=['example.test', 'example.org'])),
+        )
+        dispatcher = ScheduleDispatcher(schedule_store, run_store, worker=ready_worker())
+        original_validate = RunRequest.model_validate
+
+        def _validate_one_bad(data):
+            if isinstance(data, dict) and data.get('target') == 'example.test':
+                raise target_error
+            return original_validate(data)
+
+        monkeypatch.setattr(schedule_service_mod.RunRequest, 'model_validate', staticmethod(_validate_one_bad))
+        result = await dispatcher.dispatch_now(schedule.schedule_id)
+
+        assert result is not None
+        assert len(result.run_ids) == 1
+        assert len(result.errors) == 1
+        assert result.errors[0].startswith('example.test: ValidationError:')
+        dispatches = await schedule_store.list_dispatches(schedule.schedule_id)
+        states = {d.target: d.state for d in dispatches}
+        assert states['example.test'] == 'failed'
+        assert states['example.org'] == 'queued'
+
+    asyncio.run(scenario())
