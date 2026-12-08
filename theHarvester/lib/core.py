@@ -257,6 +257,7 @@ class Core:
         'specstream': ('key',),
         'tomba': ('key', 'secret'),
         'virustotal': ('key',),
+        'whoisfreaks': ('key',),
         'whoisxml': ('key',),
         'windvane': ('key',),
         'zoomeye': ('key',),
@@ -496,6 +497,10 @@ class Core:
     @staticmethod
     def virustotal_key() -> str:
         return Core._api_key_value('virustotal')
+
+    @staticmethod
+    def whoisfreaks_key() -> str:
+        return Core._api_key_value('whoisfreaks')
 
     @staticmethod
     def whoisxml_key() -> str:

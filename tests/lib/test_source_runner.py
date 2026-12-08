@@ -190,6 +190,12 @@ def test_source_factories_match_the_catalog() -> None:
             ('example.test', 25),
             {},
         ),
+        (
+            'whoisfreaks',
+            'theHarvester.lib.source_runner.whoisfreaks.SearchWhoisFreaks',
+            ('example.test', 25),
+            {},
+        ),
         ('whoisxml', 'theHarvester.lib.source_runner.whoisxml.SearchWhoisXML', ('example.test', 25), {}),
         ('windvane', 'theHarvester.lib.source_runner.windvane.SearchWindvane', ('example.test', 25), {}),
         ('yahoo', 'theHarvester.lib.source_runner.yahoosearch.SearchYahoo', ('example.test', 25), {}),
