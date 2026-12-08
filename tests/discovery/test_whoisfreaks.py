@@ -9,6 +9,7 @@ import pytest
 from theHarvester.discovery import whoisfreaks
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.lib.core import FetcherResponse
+from theHarvester.lib.source_runner import SourceRequest, run_source
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -38,7 +39,7 @@ def provider_session(monkeypatch: pytest.MonkeyPatch) -> ProviderSession:
     return session
 
 
-def _page(page: int, total_pages: int, *names: object, **extra: Any) -> FetcherResponse:
+def _page(page: object, total_pages: object, *names: object, **extra: Any) -> FetcherResponse:
     rows = [{'subdomain': name, 'first_seen': '2024-01-01', 'last_seen': '2026-01-01'} for name in names]
     body = {
         'domain': 'example.com',
@@ -77,7 +78,7 @@ async def test_pages_are_followed_and_scoped_hostnames_are_returned(
             _page(2, 2, 'www.example.com'),
         ],
     )
-    search = whoisfreaks.SearchWhoisFreaks('example.com', 10)
+    search = whoisfreaks.SearchWhoisFreaks('example.com', 200)
     report = await search.process(proxy=True)
 
     assert await search.get_hostnames() == {'api.example.com', 'www.example.com'}
@@ -92,8 +93,19 @@ async def test_pages_are_followed_and_scoped_hostnames_are_returned(
     assert provider_session.exited is True
 
 
+@pytest.fixture
+def small_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The provider serves up to 100 records per page; two keeps the fixtures short.
+    monkeypatch.setattr(whoisfreaks.SearchWhoisFreaks, 'PAGE_SIZE', 2)
+
+
+async def _run(limit: int | None) -> Any:
+    return (await run_source(SourceRequest('whoisfreaks', 'example.com', limit, 0, False, True))).execution
+
+
+@pytest.mark.usefixtures('small_pages')
 @pytest.mark.asyncio
-async def test_limit_bounds_records_and_page_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_limit_truncating_a_page_reports_result_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     calls = _install(
         monkeypatch,
         [
@@ -105,8 +117,93 @@ async def test_limit_bounds_records_and_page_requests(monkeypatch: pytest.Monkey
     report = await search.process()
 
     assert await search.get_hostnames() == {'a.example.com', 'b.example.com', 'c.example.com'}
-    assert report is None
+    assert report is not None
+    assert (report.status, report.stop_reason) == ('completed', 'result-limit')
     assert len(calls) == 2
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_runner_records_result_limit_when_the_limit_truncates_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(
+        monkeypatch,
+        [
+            _page(1, 3, 'a.example.com', 'b.example.com'),
+            _page(2, 3, 'c.example.com', 'd.example.com'),
+        ],
+    )
+    execution = await _run(3)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('completed', 'result-limit', 3)
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_runner_records_result_limit_when_every_examined_row_is_out_of_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, [_page(1, 2, 'one.outside.test', 'two.outside.test', 'three.outside.test')])
+    execution = await _run(2)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('completed', 'result-limit', 0)
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_limit_reached_on_a_page_boundary_stops_before_unread_pages(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _install(monkeypatch, [_page(1, 3, 'a.example.com', 'b.example.com')])
+    report = await whoisfreaks.SearchWhoisFreaks('example.com', 2).process()
+
+    assert report is not None
+    assert (report.status, report.stop_reason) == ('completed', 'result-limit')
+    assert len(calls) == 1
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_limit_met_exactly_at_the_last_page_is_a_normal_completion(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, [_page(1, 2, 'a.example.com', 'b.example.com'), _page(2, 2, 'c.example.com')])
+    execution = await _run(3)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('completed', None, 3)
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_short_pages_cannot_exceed_the_request_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A limit of four needs two full pages; short pages leave it unmet, and no third page is billed.
+    calls = _install(
+        monkeypatch,
+        [_page(1, 5, 'a.example.com'), _page(2, 5, 'b.example.com'), _page(3, 5, 'c.example.com')],
+    )
+    search = whoisfreaks.SearchWhoisFreaks('example.com', 4)
+    report = await search.process()
+
+    assert await search.get_hostnames() == {'a.example.com', 'b.example.com'}
+    assert report is not None
+    assert (report.status, report.stop_reason) == ('partial', 'request-limit')
+    assert [call['params']['page'] for call in calls] == ['1', '2']
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_runner_reports_partial_coverage_at_the_request_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, [_page(1, 5, 'a.example.com'), _page(2, 5, 'b.example.com')])
+    execution = await _run(4)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('partial', 'request-limit', 2)
+
+
+@pytest.mark.usefixtures('small_pages')
+@pytest.mark.asyncio
+async def test_limit_stop_keeps_an_earlier_malformed_row_report(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, [_page(1, 3, 'a.example.com', 7, 'b.example.com')])
+    search = whoisfreaks.SearchWhoisFreaks('example.com', 2)
+    report = await search.process()
+
+    assert await search.get_hostnames() == {'a.example.com'}
+    assert report is not None
+    assert (report.status, report.stop_reason) == ('failed', 'invalid-response')
 
 
 @pytest.mark.asyncio
@@ -167,9 +264,14 @@ def test_limit_must_be_positive(limit: Any) -> None:
         (FetcherResponse({}, 503, {}), 'failed', 'http-503'),
         (FetcherResponse([], 200, {}), 'failed', 'invalid-response'),
         (FetcherResponse({'status': False, 'subdomains': [], 'total_pages': 0}, 200, {}), 'failed', 'invalid-response'),
-        (FetcherResponse({'status': True, 'subdomains': 'many', 'total_pages': 1}, 200, {}), 'failed', 'invalid-response'),
-        (FetcherResponse({'status': True, 'subdomains': [], 'total_pages': '1'}, 200, {}), 'failed', 'invalid-response'),
-        (FetcherResponse({'status': True, 'subdomains': [], 'total_pages': True}, 200, {}), 'failed', 'invalid-response'),
+        (_page(1, 1, subdomains='many'), 'failed', 'invalid-response'),
+        (_page(1, '1'), 'failed', 'invalid-response'),
+        (_page(1, True), 'failed', 'invalid-response'),
+        (_page(1, -1), 'failed', 'invalid-response'),
+        (FetcherResponse({'status': True, 'subdomains': [], 'total_pages': 0}, 200, {}), 'failed', 'invalid-response'),
+        (_page(True, 0), 'failed', 'invalid-response'),
+        (_page('1', 0), 'failed', 'invalid-response'),
+        (_page(2, 0), 'failed', 'invalid-response'),
     ],
 )
 @pytest.mark.asyncio
@@ -202,13 +304,67 @@ async def test_malformed_rows_preserve_valid_results(monkeypatch: pytest.MonkeyP
 @pytest.mark.asyncio
 async def test_later_page_rate_limit_preserves_earlier_results(monkeypatch: pytest.MonkeyPatch) -> None:
     _install(monkeypatch, [_page(1, 2, 'api.example.com'), FetcherResponse({}, 429, {})])
-    search = whoisfreaks.SearchWhoisFreaks('example.com', 10)
+    search = whoisfreaks.SearchWhoisFreaks('example.com', None)
     report = await search.process()
 
     assert await search.get_hostnames() == {'api.example.com'}
     assert report is not None
-    assert report.status == 'rate-limited'
-    assert report.stop_reason == 'http-429'
+    assert (report.status, report.stop_reason) == ('rate-limited', 'http-429')
+
+
+@pytest.mark.asyncio
+async def test_runner_saves_a_later_rate_limit_with_results_as_partial(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, [_page(1, 2, 'api.example.com'), FetcherResponse({}, 429, {})])
+    execution = await _run(None)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('partial', 'http-429', 1)
+
+
+@pytest.mark.asyncio
+async def test_runner_saves_a_first_page_rate_limit_as_rate_limited(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, [FetcherResponse({}, 429, {})])
+    execution = await _run(None)
+
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('rate-limited', 'http-429', 0)
+
+
+class PagedProvider:
+    """Serves each page only after the page before it, as a stateful provider would."""
+
+    def __init__(self, pages: dict[int, list[str]], *, total_pages: int, echoed: dict[int, int] | None = None) -> None:
+        self.pages = pages
+        self.total_pages = total_pages
+        self.echoed = echoed or {}
+        self.served: list[int] = []
+
+    async def fetch(self, **kwargs: Any) -> FetcherResponse:
+        page = int(kwargs['params']['page'])
+        assert page == len(self.served) + 1, 'page requested out of order'
+        self.served.append(page)
+        return _page(self.echoed.get(page, page), self.total_pages, *self.pages.get(page, []))
+
+
+@pytest.mark.asyncio
+async def test_each_page_follows_the_page_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider = PagedProvider({1: ['a.example.com'], 2: ['b.example.com'], 3: ['c.example.com']}, total_pages=3)
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', provider.fetch)
+    search = whoisfreaks.SearchWhoisFreaks('example.com', None)
+    report = await search.process()
+
+    assert report is None
+    assert provider.served == [1, 2, 3]
+    assert await search.get_hostnames() == {'a.example.com', 'b.example.com', 'c.example.com'}
+
+
+@pytest.mark.asyncio
+async def test_mismatched_current_page_is_not_read_as_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Page two claims to be page one of two again; total_pages alone would look like the end.
+    provider = PagedProvider({1: ['a.example.com'], 2: []}, total_pages=2, echoed={2: 1})
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', provider.fetch)
+    execution = await _run(None)
+
+    assert provider.served == [1, 2]
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('partial', 'invalid-response', 1)
 
 
 @pytest.mark.asyncio
