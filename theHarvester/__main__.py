@@ -918,14 +918,15 @@ async def run_dns_brute(
     for host in resolved_pair:
         if ':' in host:
             subdomain, _addr = host.split(':', 1)
-            if subdomain.endswith(word):
+            # endswith(word) would also accept notexample.com: scope on the label boundary
+            if normalize_scoped_hostname(subdomain, word):
                 sorted_host = sort_host_ip_row(host)
                 is_new_full = sorted_host not in full_seen
                 _append_unique_host(sorted_host, full, all_hosts, full_seen, all_seen)
                 if is_new_full:
                     new_rows.add(sorted_host)
                 continue
-        if host.endswith(word):
+        if normalize_scoped_hostname(host, word):
             is_new_full = host not in full_seen
             _append_unique_host(host, full, all_hosts, full_seen, all_seen)
             if is_new_full:
@@ -2123,10 +2124,11 @@ async def start(
             for host in full:
                 if ':' in host:
                     subdomain, _addr = host.split(':', 1)
-                    if subdomain.endswith(word):
+                    # endswith(word) would also accept notexample.com: scope on the label boundary
+                    if normalize_scoped_hostname(subdomain, word):
                         temp.add(sort_host_ip_row(host))
                         continue
-                if host.endswith(word):
+                if normalize_scoped_hostname(host, word):
                     temp.add(host)
             full = sorted_unique(temp)
             full.sort(key=host_ip_sort_key)

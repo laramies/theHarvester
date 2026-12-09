@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from aiodns import DNSResolver
 
 from theHarvester.lib import hostchecker
+from theHarvester.lib.hostnames import normalize_scoped_hostname
 from theHarvester.lib.cancellation import drain_tasks_after_cancellation
 from theHarvester.lib.core import DATA_DIR
 
@@ -277,9 +278,13 @@ def generate_postprocessing_callback(target: str, **allhosts: list[str]) -> Call
     """Return a callback that appends matching PTR hostnames to each collection."""
 
     def append_matching_hosts(host: str) -> None:
-        if host and target in host:
+        # Scope on the label boundary: notexample.com ends with example.com but
+        # is not under it, and a substring match would also pull in
+        # example.com.evil.net.
+        normalized = normalize_scoped_hostname(host, target) if host else None
+        if normalized:
             for __name, __hosts in allhosts.items():
-                if host not in __hosts:
-                    __hosts.append(host)
+                if normalized not in __hosts:
+                    __hosts.append(normalized)
 
     return append_matching_hosts
