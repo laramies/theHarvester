@@ -424,6 +424,27 @@ def test_source_catalog_exposes_shared_action_activities(tmp_path, monkeypatch) 
     ]
 
 
+def test_source_catalog_reports_readiness_for_empty_api_keys(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    config_dir = tmp_path / '.theHarvester'
+    config_dir.mkdir()
+    (config_dir / 'api-keys.yaml').write_text('apikeys:\n', encoding='utf-8')
+
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        response = client.get('/api/v1/sources', headers={'X-API-Key': 'test-key'})
+
+    assert response.status_code == 200
+    readiness = {source['name']: source['ready'] for source in response.json()['sources']}
+    assert readiness['profundis'] is False
+    assert readiness['crtsh'] is True
+
+
 def test_openapi_explains_scope_and_execution_controls(tmp_path, monkeypatch) -> None:
     from theHarvester.lib.api import api
 

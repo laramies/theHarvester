@@ -349,9 +349,8 @@ def test_run_now_rejects_an_unavailable_worker_without_creating_runs(tmp_path, m
 
 
 def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypatch) -> None:
-    from pydantic import ValidationError
-
     from theHarvester.lib.api import api, schedule_service
+    from theHarvester.lib.api.schedule_store import ScheduleStore
 
     monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
     monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
@@ -364,7 +363,7 @@ def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypa
 
     real_run_request = schedule_service.RunRequest
     try:
-        real_run_request.model_validate({'target': 'example.test', 'sources': []})
+        real_run_request.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
     except ValidationError as error:
         stale_template_error = error
     else:  # pragma: no cover - the payload above is always invalid
@@ -382,6 +381,10 @@ def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypa
 
     assert response.status_code == 503
     assert response.json() == {'detail': 'Stored run template is no longer valid'}
+    dispatches = asyncio.run(ScheduleStore().list_dispatches(schedule_id))
+    assert len(dispatches) == 2
+    assert all(dispatch.state == 'failed' for dispatch in dispatches)
+    assert all(dispatch.error == f'{dispatch.target}: Stored run template is no longer valid' for dispatch in dispatches)
 
 
 def test_recurrence_handles_intervals_dst_and_downtime() -> None:
@@ -1139,7 +1142,7 @@ def test_dispatch_claimed_marks_invalid_target_failed_and_advances_recurrence(tm
     monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
 
     try:
-        RunRequest.model_validate({'target': 'example.test', 'sources': []})
+        RunRequest.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
     except ValidationError as error:
         target_error = error
     else:  # pragma: no cover - the payload above is always invalid
@@ -1169,14 +1172,12 @@ def test_dispatch_claimed_marks_invalid_target_failed_and_advances_recurrence(tm
         assert updated.last_run_at == due.isoformat()
         assert updated.next_run_at is not None
         assert datetime.fromisoformat(updated.next_run_at) > due
-        assert updated.last_error is not None
-        assert 'example.test: ValidationError:' in updated.last_error
+        assert updated.last_error == 'example.test: Stored run template is no longer valid'
 
         dispatches = await schedule_store.list_dispatches(created.schedule_id)
         by_target = {d.target: d for d in dispatches}
         assert by_target['example.test'].state == 'failed'
-        assert by_target['example.test'].error is not None
-        assert 'example.test: ValidationError:' in by_target['example.test'].error
+        assert by_target['example.test'].error == updated.last_error
         assert by_target['example.org'].state == 'queued'
 
         runs = await run_store.list_runs(limit=10)
@@ -1197,7 +1198,7 @@ def test_dispatch_now_continues_when_one_target_fails_validation_error(tmp_path,
     monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
 
     try:
-        RunRequest.model_validate({'target': 'example.test', 'sources': []})
+        RunRequest.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
     except ValidationError as error:
         target_error = error
     else:  # pragma: no cover - the payload above is always invalid
@@ -1222,11 +1223,11 @@ def test_dispatch_now_continues_when_one_target_fails_validation_error(tmp_path,
 
         assert result is not None
         assert len(result.run_ids) == 1
-        assert len(result.errors) == 1
-        assert result.errors[0].startswith('example.test: ValidationError:')
+        assert result.errors == ['example.test: Stored run template is no longer valid']
         dispatches = await schedule_store.list_dispatches(schedule.schedule_id)
-        states = {d.target: d.state for d in dispatches}
-        assert states['example.test'] == 'failed'
-        assert states['example.org'] == 'queued'
+        by_target = {d.target: d for d in dispatches}
+        assert by_target['example.test'].state == 'failed'
+        assert by_target['example.test'].error == result.errors[0]
+        assert by_target['example.org'].state == 'queued'
 
     asyncio.run(scenario())

@@ -96,7 +96,7 @@ async def list_sources(_api_key: Annotated[str, Depends(get_api_key)]) -> Source
 
     provider_aliases = {'github-code': 'github', 'pentesttools': 'pentestTools'}
     api_key_fields = Core.api_key_fields()
-    configured_keys = Core.api_keys()
+    configured_keys = Core.configured_api_keys()
     provider_names = {provider.casefold(): provider for provider in api_key_fields}
 
     def provider_name(source: SourceSpec) -> str | None:

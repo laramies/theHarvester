@@ -163,8 +163,10 @@ async def test_result_limit_counts_only_distinct_subdomains(stream: ProviderStre
 @pytest.mark.parametrize(
     ("tail", "reason"),
     [
-        (b'{"type":"credits","capped":true,"max_credits":10}', "credit-limit"),
-        (b'{"type":"enumeration","partial":true}\n{"type":"credits","capped":true}', "credit-limit"),
+        (b'{"type":"credits","capped":true,"max_credits":10,"credits_charged":10}', "credit-limit"),
+        (b'{"type":"enumeration","partial":true}\n{"type":"credits","capped":true,"credits_charged":10}', "credit-limit"),
+        (b'{"type":"credits","capped":true,"max_credits":10}', "invalid-response"),
+        (b'{"type":"credits","capped":true,"credits_charged":false}', "invalid-response"),
         (b'{"type":"enumeration","partial":true}\n{"code":"Q2015"}', "usage-limit"),
         (b'{"type":"credits","credits_charged":10}\n{"code":"Q2014","message":"private account detail"}', "credit-or-access-blocked"),
         (b'{"code":"Q2015"}\n{"type":"credits"}', "usage-limit"),
@@ -228,6 +230,8 @@ async def test_valid_empty_result(stream: ProviderStream) -> None:
     [
         (b"", "failed", set()),
         (b'{"type":"heartbeat"}\n', "failed", set()),
+        (b'{"type":"enumeration","partial":true}\n', "failed", set()),
+        (b'a.example.test\n{"type":"enumeration","partial":true}\n', "partial", {"a.example.test"}),
         (b'{"type":"credits","credits":{"balance":12}}\na.example.test\n{"type":"heartbeat"}\n', "partial", {"a.example.test"}),
     ],
 )
