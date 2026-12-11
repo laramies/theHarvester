@@ -40,6 +40,13 @@ class TestMyParser(object):
         assert await parse.hostnames() == ['encrypted.google.com']
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize('encoded_colon', ['%3a', '%3A'])
+    async def test_emails_split_on_encoded_colon(self, encoded_colon: str) -> None:
+        parse = myparser.Parser(f'mailto{encoded_colon}john@example.com', 'example.com')
+
+        assert await parse.emails() == {'john@example.com'}
+
+    @pytest.mark.asyncio
     async def test_empty_target_fails_closed(self) -> None:
         parse = myparser.Parser('admin@example.com api.example.com', '')
 

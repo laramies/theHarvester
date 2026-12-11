@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Added SearchApi search discovery for subdomains and emails with API-key configuration in `api-keys.yaml`, page-number pagination that follows the response's `pagination.next` and is bounded at ten pages per query (reported as partial coverage when reached), links counted once across pages and across the two queries while new snippet text from a repeated link is still parsed, zero-result answers treated as a normal end of the query, and host evidence for `google.com/goto` redirect rows taken from the row's own `domain` and `displayed_link` so no Google address is reported.
 - Added SpecStream search discovery for subdomains and emails with API-key configuration in `api-keys.yaml`. The source requests up to ten pages each for an exact-match query and a `site:` query. Each distinct link counts once toward the result limit, and new text from repeated links is still parsed. Reaching the result limit on valid pages completes the run. When more pages are available beyond the ten-page window, the run reports partial coverage if the result limit is unmet or unset.
 - Added Outcrawl search discovery for subdomains and emails with API-key configuration in `api-keys.yaml`, one exact-match and one `site:` query per run of at most twenty hits each, each link counted once against the result limit while text from repeated links is still parsed, a second request sized to leave room for repeated links, and partial coverage reported when a twenty-hit window is full.
 - Added keyless ScanMalware passive subdomain discovery from its public scan archive: Certificate Transparency DNS names, hosts a browser contacted while the service rendered pages on the domain, and the hosts of archived scans. The operator limit bounds the requested certificate names and the distinct hostnames taken from archived scans, so repeated scans of one host do not use it up, and degraded or truncated provider coverage is reported as partial.
@@ -100,6 +101,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the nonfunctional ThreatCrowd source because its service hostnames terminate at deleted AWS load balancers and return NXDOMAIN; OTX remains available through its separate adapter.
 
 ### Fixed
+- Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
+- Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now use UTF-8 first and fall back to the system encoding if UTF-8 decoding fails.
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
 - Wrote legacy XML reports in UTF-8 on all platforms and restored the CLI's display of newly found rows after DNS brute force.
 - Preserved provider HTTP, transport, and malformed-response failures in saved source outcomes so incomplete collection remains uncertain in hostname comparisons; restored JSON response decoding for DeHashed and Leak-Lookup.

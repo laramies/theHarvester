@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import ntpath
 import os
 import ssl
 import sys
@@ -276,4 +277,7 @@ class ScreenShotter:
         parsed = urlsplit(_target_url(url))
         hostname = (parsed.hostname or 'unknown-host').replace(':', '_')
         port = f'_{parsed.port}' if parsed.port else ''
-        return Path(self.output) / f'{hostname}{port}.png'
+        filename = f'{hostname}{port}.png'
+        if os.name == 'nt' and ntpath.isreserved(filename):
+            filename = f'_{filename}'
+        return Path(self.output) / filename

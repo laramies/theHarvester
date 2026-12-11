@@ -40,6 +40,7 @@ dev = [
     "pytest==9.1.1",
     "pytest-asyncio==1.4.0",
     "pytest-playwright==0.8.0",
+    "trustme==1.2.1",
     "types-python-dateutil==2.9.0.20260518",
     "types-PyYAML==6.0.12.20250915",
     "ty==0.0.72",

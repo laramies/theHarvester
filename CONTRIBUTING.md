@@ -81,6 +81,8 @@ Routine verification must use mocks, local fixtures and services, RFC-reserved d
 
 Do not run broad or active reconnaissance against third-party targets. If live verification is essential, use only a target you own or are explicitly authorized to test, limit the request scope, and keep collected data out of commits, issues, and pull requests. The manually dispatched provider workflow uses `mozilla.org` for small passive CLI crash smokes. Those runs can detect packaging, credential, or provider drift; they are not conformance tests and should not be retried merely to obtain more results.
 
+Pull requests targeting `dev` also run the default pytest suite on Windows Server 2025 with Python 3.14. The local HTTPS fixtures generate temporary certificates using the locked development dependencies.
+
 CI runs additional source smoke tests, CodeQL, dependency review, and container checks. Contributors do not need to reproduce broad live-source checks locally.
 
 ## Open a pull request

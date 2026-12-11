@@ -14,6 +14,7 @@ def test_github_code_reads_a_key_configured_under_a_case_variant_provider_name(
 ) -> None:
     monkeypatch.setattr(Core, 'github_key', _GITHUB_KEY_ACCESSOR)
     monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
     monkeypatch.setattr(Core, 'quiet', True)
     config_dir = CONFIG_DIRS[0].expanduser()
     config_dir.mkdir(mode=0o700)
