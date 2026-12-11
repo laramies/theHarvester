@@ -2228,6 +2228,7 @@ async def test_limited_source_orchestration_uses_immutable_runner_request(
         ('thc', 'thc', 'SearchThc'),
         ('urlscan', 'urlscan', 'SearchUrlscan'),
         ('virustotal', 'virustotal', 'SearchVirustotal'),
+        ('whoisfreaks', 'whoisfreaks', 'SearchWhoisFreaks'),
         ('whoisxml', 'whoisxml', 'SearchWhoisXML'),
         ('windvane', 'windvane', 'SearchWindvane'),
     ],
