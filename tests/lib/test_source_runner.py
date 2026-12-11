@@ -4,6 +4,7 @@ import asyncio
 import logging
 from dataclasses import FrozenInstanceError
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -377,6 +378,33 @@ async def test_runner_times_construction_and_records_missing_credentials(monkeyp
         'MissingKeyError',
         'missing-credentials',
     )
+
+
+@pytest.mark.parametrize(
+    ('source', 'credentials'),
+    [
+        pytest.param('bevigil', 'apikeys:\n  shodan:\n    key:\n', id='absent-provider'),
+        pytest.param('bevigil', 'apikeys:\n', id='null-provider-map'),
+        pytest.param('bevigil', 'apikeys:\n  bevigil:\n', id='null-provider'),
+        pytest.param('tomba', 'apikeys:\n  tomba:\n    key: test-key\n', id='absent-required-field'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_runner_skips_sources_with_missing_yaml_credentials(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    source: str,
+    credentials: str,
+) -> None:
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('USERPROFILE', str(tmp_path))
+    config_dir = tmp_path / '.theHarvester'
+    config_dir.mkdir()
+    (config_dir / 'api-keys.yaml').write_text(credentials, encoding='utf-8')
+
+    outcome = await run_source(SourceRequest(source, 'example.test', 25, 0, False, False))
+
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ('skipped', 'missing-credentials')
 
 
 @pytest.mark.asyncio
