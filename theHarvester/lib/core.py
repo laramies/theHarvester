@@ -334,9 +334,12 @@ class Core:
 
     @staticmethod
     def _api_key_value(provider: str) -> Any:
-        provider_keys = Core.api_keys()[provider]
+        configured = Core.api_keys()
+        provider_keys = configured.get(provider) if configured is not None else None
         fields = Core._API_KEY_FIELDS[provider]
-        values = tuple(provider_keys[field] for field in fields)
+        if provider_keys is None:
+            provider_keys = {}
+        values = tuple(provider_keys.get(field) for field in fields)
         return values[0] if len(values) == 1 else values
 
     @staticmethod
@@ -450,12 +453,19 @@ class Core:
         return Core._api_key_value('pentestTools')
 
     @staticmethod
-    def profundis_key() -> str:
-        return Core._api_key_value('profundis')
+    def profundis_settings() -> tuple[Any, Any]:
+        config = Core.api_keys().get('profundis')
+        if not isinstance(config, dict):
+            config = {}
+        return config.get('key'), config.get('max_credits', 10)
+
+    @staticmethod
+    def profundis_key() -> str | None:
+        return Core.profundis_settings()[0]
 
     @staticmethod
     def profundis_max_credits() -> Any:
-        return Core.api_keys()['profundis'].get('max_credits', 10)
+        return Core.profundis_settings()[1]
 
     @staticmethod
     def projectdiscovery_key() -> str:
