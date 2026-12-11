@@ -333,8 +333,11 @@ class Core:
 
     @staticmethod
     def _api_key_value(provider: str) -> Any:
-        provider_keys = Core.api_keys().get(provider, {})
+        configured = Core.api_keys()
+        provider_keys = configured.get(provider) if configured is not None else None
         fields = Core._API_KEY_FIELDS[provider]
+        if provider_keys is None:
+            provider_keys = {}
         values = tuple(provider_keys.get(field) for field in fields)
         return values[0] if len(values) == 1 else values
 
