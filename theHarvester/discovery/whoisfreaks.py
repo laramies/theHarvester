@@ -4,8 +4,8 @@ import logging
 
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.discovery.provider_response import provider_http_error
-from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse
-from theHarvester.lib.hostnames import normalize_scoped_hostname
+from theHarvester.lib.core import AsyncFetcher, Core, ProxyUnavailableError, ResponseStreamError
+from theHarvester.lib.hostnames import normalize_hostname, normalize_scoped_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
 
 logger = logging.getLogger(__name__)
@@ -20,32 +20,29 @@ class SearchWhoisFreaks:
             raise ValueError('WhoisFreaks limit must be a positive integer')
         self.word = word
         self.limit = limit
-        self.key = Core.whoisfreaks_key()
-        if not isinstance(self.key, str) or not self.key.strip():
+        key = Core.whoisfreaks_key()
+        if not isinstance(key, str) or not key.strip():
             raise MissingKey('whoisfreaks')
+        self.key = key.strip()
         self.total_results: set[str] = set()
         self.proxy = False
 
     async def do_search(self) -> SourceExecutionReport | None:
-        # Every page request is billed, so a limit also caps the requests at the
-        # number of full pages it needs. Pages are not guaranteed to be full: when
-        # that ceiling is reached before the limit, coverage is reported as partial.
+        # The limit caps logical page requests at the number of full pages it needs.
+        # A short page can leave the result limit unmet when the request cap is reached.
         max_requests = None if self.limit is None else -(-self.limit // self.PAGE_SIZE)
         page = 1
         records_seen = 0
         report = None
         async with AsyncFetcher.open_session(proxy=self.proxy) as session:
             while True:
-                response = await AsyncFetcher.fetch(
+                response = await AsyncFetcher.fetch_json(
+                    self.URL,
                     session=session,
-                    url=self.URL,
                     params={'apiKey': self.key, 'domain': self.word, 'page': str(page)},
-                    json=True,
-                    include_metadata=True,
                 )
                 if error := provider_http_error(response):
                     return SourceExecutionReport(*error)
-                assert isinstance(response, FetcherResponse)
                 body = response.body
                 if not isinstance(body, dict) or body.get('status') is not True:
                     return SourceExecutionReport('failed', 'invalid-response')
@@ -61,6 +58,7 @@ class SearchWhoisFreaks:
                     or not isinstance(total_pages, int)
                     or total_pages < 0
                     or isinstance(current_page, bool)
+                    or not isinstance(current_page, int)
                     or current_page != page
                 ):
                     return report or SourceExecutionReport('failed', 'invalid-response')
@@ -71,8 +69,16 @@ class SearchWhoisFreaks:
                     if not isinstance(row, dict) or not isinstance(row.get('subdomain'), str):
                         report = SourceExecutionReport('failed', 'invalid-response')
                         continue
-                    if hostname := normalize_scoped_hostname(row['subdomain'], self.word):
+                    name = row['subdomain']
+                    if hostname := normalize_scoped_hostname(name, self.word):
                         self.total_results.add(hostname)
+                    else:
+                        # Valid names outside the chosen scope are filtered, while
+                        # invalid names indicate incomplete provider evidence.
+                        try:
+                            normalize_hostname(name)
+                        except ValueError:
+                            report = SourceExecutionReport('failed', 'invalid-response')
 
                 exhausted = not page_rows or page >= total_pages
                 limit_reached = self.limit is not None and records_seen >= self.limit
@@ -94,6 +100,11 @@ class SearchWhoisFreaks:
         self.proxy = proxy
         try:
             return await self.do_search()
+        except ProxyUnavailableError:
+            return SourceExecutionReport('failed', 'proxy-unavailable')
+        except ResponseStreamError as error:
+            status = 'partial' if error.reason == 'response-limit' else 'failed'
+            return SourceExecutionReport(status, error.reason)
         except Exception as error:
             logger.info('WhoisFreaks search failed: %s', type(error).__name__)
             return SourceExecutionReport('failed', 'transport-error')

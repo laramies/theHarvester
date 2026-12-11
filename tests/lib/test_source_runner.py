@@ -393,6 +393,8 @@ async def test_runner_times_construction_and_records_missing_credentials(monkeyp
         pytest.param('whoisfreaks', 'apikeys:\n  github:\n    key:\n', id='config-predates-whoisfreaks'),
         pytest.param('bevigil', 'apikeys:\n', id='null-provider-map'),
         pytest.param('bevigil', 'apikeys:\n  bevigil:\n', id='null-provider'),
+        pytest.param('whoisfreaks', 'apikeys:\n  whoisfreaks: true\n', id='non-mapping-provider'),
+        pytest.param('profundis', 'apikeys:\n', id='profundis-null-provider-map'),
         pytest.param('tomba', 'apikeys:\n  tomba:\n    key: test-key\n', id='absent-required-field'),
     ],
 )

@@ -572,7 +572,10 @@ async function runNow(schedule) {
   }
   try {
     const result = await api(`/api/v1/schedules/${encodeURIComponent(schedule.schedule_id)}/run-now`, {method: 'POST'});
-    showToast(`Queued ${result.run_ids.length.toLocaleString()} run(s); skipped ${result.skipped_targets.length.toLocaleString()}.`);
+    const queued = result.run_ids.length.toLocaleString();
+    const skipped = result.skipped_targets.length.toLocaleString();
+    const failed = result.errors.length.toLocaleString();
+    showToast(`Queued ${queued} run(s), skipped ${skipped}, failed ${failed}.`);
     await loadSchedules();
   } catch (error) {
     showToast(failureMessage(`Could not queue “${schedule.name}”`, error, 'Check worker availability and try again.'));

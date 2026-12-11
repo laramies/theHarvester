@@ -308,6 +308,12 @@ class Core:
         return Core._with_canonical_provider_names(keys['apikeys'])
 
     @staticmethod
+    def configured_api_keys() -> dict:
+        """Return the provider mapping used for credential lookup and readiness."""
+        configured = Core.api_keys()
+        return configured if isinstance(configured, dict) else {}
+
+    @staticmethod
     def _with_canonical_provider_names(configured: dict) -> dict:
         if not isinstance(configured, dict):
             return configured
@@ -333,12 +339,14 @@ class Core:
         return any(configured) if provider in Core._ANY_API_KEY_FIELD else all(configured)
 
     @staticmethod
+    def _provider_api_keys(provider: str) -> dict:
+        configured = Core.configured_api_keys().get(provider)
+        return configured if isinstance(configured, dict) else {}
+
+    @staticmethod
     def _api_key_value(provider: str) -> Any:
-        configured = Core.api_keys()
-        provider_keys = configured.get(provider) if configured is not None else None
+        provider_keys = Core._provider_api_keys(provider)
         fields = Core._API_KEY_FIELDS[provider]
-        if provider_keys is None:
-            provider_keys = {}
         values = tuple(provider_keys.get(field) for field in fields)
         return values[0] if len(values) == 1 else values
 
@@ -360,7 +368,7 @@ class Core:
 
     @staticmethod
     def censys_key() -> tuple[object, object]:
-        credentials = Core.api_keys().get('censys', {})
+        credentials = Core._provider_api_keys('censys')
         return credentials.get('token'), credentials.get('organization_id')
 
     @staticmethod
@@ -369,8 +377,7 @@ class Core:
 
     @staticmethod
     def darkeye_keys() -> tuple[object, object]:
-        credentials = Core.api_keys().get('darkeye', {})
-        return credentials.get('haveibeenransom_key'), credentials.get('breachhouse_key')
+        return Core._api_key_value('darkeye')
 
     @staticmethod
     def dehashed_key() -> str:
@@ -406,7 +413,7 @@ class Core:
 
     @staticmethod
     def hibpverified_key() -> str | None:
-        return Core.api_keys().get('hibpverified', {}).get('key')
+        return Core._api_key_value('hibpverified')
 
     @staticmethod
     def hunter_key() -> str:
@@ -418,7 +425,7 @@ class Core:
 
     @staticmethod
     def jsmon_key() -> str | None:
-        return Core.api_keys().get('jsmon', {}).get('key')
+        return Core._api_key_value('jsmon')
 
     @staticmethod
     def intelx_key() -> str:
@@ -454,9 +461,7 @@ class Core:
 
     @staticmethod
     def profundis_settings() -> tuple[Any, Any]:
-        config = Core.api_keys().get('profundis')
-        if not isinstance(config, dict):
-            config = {}
+        config = Core._provider_api_keys('profundis')
         return config.get('key'), config.get('max_credits', 10)
 
     @staticmethod
@@ -477,7 +482,7 @@ class Core:
 
     @staticmethod
     def routeviews_key() -> str | None:
-        value = Core.api_keys().get('routeviews', {}).get('key')
+        value = Core._api_key_value('routeviews')
         return value.strip() if isinstance(value, str) and value.strip() else None
 
     @staticmethod

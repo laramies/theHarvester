@@ -487,8 +487,20 @@ def test_api_keys_keep_unknown_provider_names_as_written() -> None:
         ('zoomeye_key', None),
     ],
 )
-def test_api_key_accessors_tolerate_a_missing_provider_section(accessor_name: str, expected: Any) -> None:
-    _write_user_api_keys('apikeys:\n  shodan:\n    key:\n')
+@pytest.mark.parametrize(
+    'credentials',
+    [
+        pytest.param('apikeys:\n  shodan:\n    key:\n', id='absent-provider'),
+        pytest.param('apikeys:\n', id='null-provider-map'),
+        pytest.param(
+            'apikeys:\n  bevigil:\n  censys:\n  darkeye:\n  fofa:\n  hibpverified:\n'
+            '  jsmon:\n  netlas:\n  routeviews:\n  tomba:\n  zoomeye:\n',
+            id='null-provider',
+        ),
+    ],
+)
+def test_api_key_accessors_tolerate_missing_credentials(accessor_name: str, expected: Any, credentials: str) -> None:
+    _write_user_api_keys(credentials)
 
     assert getattr(Core, accessor_name)() == expected
 

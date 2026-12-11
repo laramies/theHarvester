@@ -5,10 +5,12 @@ import contextlib
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from aiohttp import ClientSession, web
 
 from theHarvester.discovery import whoisfreaks
 from theHarvester.discovery.constants import MissingKey
-from theHarvester.lib.core import FetcherResponse
+from theHarvester.lib import core
+from theHarvester.lib.core import FetcherResponse, ProxyUnavailableError, ResponseStreamError
 from theHarvester.lib.source_runner import SourceRequest, run_source
 
 if TYPE_CHECKING:
@@ -21,6 +23,7 @@ URL = 'https://api.whoisfreaks.com/v1.0/subdomains'
 class ProviderSession:
     def __init__(self) -> None:
         self.exited = False
+        self.proxy: bool | None = None
 
 
 @pytest.fixture(autouse=True)
@@ -28,14 +31,15 @@ def provider_session(monkeypatch: pytest.MonkeyPatch) -> ProviderSession:
     session = ProviderSession()
 
     @contextlib.asynccontextmanager
-    async def fake_open_session(**_kwargs: Any) -> AsyncIterator[object]:
+    async def fake_open_session(*, proxy: bool) -> AsyncIterator[ProviderSession]:
+        session.proxy = proxy
         try:
             yield session
         finally:
             session.exited = True
 
     monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'open_session', fake_open_session)
-    monkeypatch.setattr(whoisfreaks.Core, 'whoisfreaks_key', staticmethod(lambda: 'test-key'))
+    monkeypatch.setattr(whoisfreaks.Core, 'whoisfreaks_key', staticmethod(lambda: ' test-key '))
     return session
 
 
@@ -54,14 +58,17 @@ def _page(page: object, total_pages: object, *names: object, **extra: Any) -> Fe
     return FetcherResponse(body, 200, {})
 
 
-def _install(monkeypatch: pytest.MonkeyPatch, responses: list[FetcherResponse | None]) -> list[dict[str, Any]]:
+def _install(monkeypatch: pytest.MonkeyPatch, responses: list[FetcherResponse | ResponseStreamError]) -> list[dict[str, Any]]:
     calls: list[dict[str, Any]] = []
 
-    async def fake_fetch(**kwargs: Any) -> FetcherResponse | None:
-        calls.append(kwargs)
-        return responses.pop(0)
+    async def fake_fetch(url: str, **kwargs: Any) -> FetcherResponse:
+        calls.append({'url': url, **kwargs})
+        response = responses.pop(0)
+        if isinstance(response, ResponseStreamError):
+            raise response
+        return response
 
-    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', fake_fetch)
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch_json', fake_fetch)
     return calls
 
 
@@ -89,7 +96,7 @@ async def test_pages_are_followed_and_scoped_hostnames_are_returned(
         {'apiKey': 'test-key', 'domain': 'example.com', 'page': '1'},
         {'apiKey': 'test-key', 'domain': 'example.com', 'page': '2'},
     ]
-    assert all(call['json'] is True and call['include_metadata'] is True for call in calls)
+    assert provider_session.proxy is True
     assert provider_session.exited is True
 
 
@@ -258,7 +265,8 @@ def test_limit_must_be_positive(limit: Any) -> None:
 @pytest.mark.parametrize(
     ('response', 'status', 'reason'),
     [
-        (None, 'failed', 'transport-error'),
+        (ResponseStreamError('transport-error'), 'failed', 'transport-error'),
+        (ResponseStreamError('response-limit'), 'partial', 'response-limit'),
         (FetcherResponse({'status': 401, 'error': 'Api Access Exception'}, 401, {}), 'failed', 'access-denied'),
         (FetcherResponse({'status': 429, 'error': 'Too Many Requests'}, 429, {}), 'rate-limited', 'http-429'),
         (FetcherResponse({}, 503, {}), 'failed', 'http-503'),
@@ -271,13 +279,14 @@ def test_limit_must_be_positive(limit: Any) -> None:
         (FetcherResponse({'status': True, 'subdomains': [], 'total_pages': 0}, 200, {}), 'failed', 'invalid-response'),
         (_page(True, 0), 'failed', 'invalid-response'),
         (_page('1', 0), 'failed', 'invalid-response'),
+        (_page(1.0, 0), 'failed', 'invalid-response'),
         (_page(2, 0), 'failed', 'invalid-response'),
     ],
 )
 @pytest.mark.asyncio
 async def test_provider_failures_are_truthful(
     monkeypatch: pytest.MonkeyPatch,
-    response: FetcherResponse | None,
+    response: FetcherResponse | ResponseStreamError,
     status: str,
     reason: str,
 ) -> None:
@@ -289,9 +298,10 @@ async def test_provider_failures_are_truthful(
     assert report.stop_reason == reason
 
 
+@pytest.mark.parametrize('bad_name', [7, 'not a hostname.example.com'])
 @pytest.mark.asyncio
-async def test_malformed_rows_preserve_valid_results(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install(monkeypatch, [_page(1, 1, 'ok.example.com', 7)])
+async def test_malformed_rows_preserve_valid_results(monkeypatch: pytest.MonkeyPatch, bad_name: object) -> None:
+    _install(monkeypatch, [_page(1, 1, 'ok.example.com', bad_name)])
     search = whoisfreaks.SearchWhoisFreaks('example.com', 10)
     report = await search.process()
 
@@ -337,7 +347,7 @@ class PagedProvider:
         self.echoed = echoed or {}
         self.served: list[int] = []
 
-    async def fetch(self, **kwargs: Any) -> FetcherResponse:
+    async def fetch(self, _url: str, **kwargs: Any) -> FetcherResponse:
         page = int(kwargs['params']['page'])
         assert page == len(self.served) + 1, 'page requested out of order'
         self.served.append(page)
@@ -347,7 +357,7 @@ class PagedProvider:
 @pytest.mark.asyncio
 async def test_each_page_follows_the_page_before_it(monkeypatch: pytest.MonkeyPatch) -> None:
     provider = PagedProvider({1: ['a.example.com'], 2: ['b.example.com'], 3: ['c.example.com']}, total_pages=3)
-    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', provider.fetch)
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch_json', provider.fetch)
     search = whoisfreaks.SearchWhoisFreaks('example.com', None)
     report = await search.process()
 
@@ -360,7 +370,7 @@ async def test_each_page_follows_the_page_before_it(monkeypatch: pytest.MonkeyPa
 async def test_mismatched_current_page_is_not_read_as_exhaustion(monkeypatch: pytest.MonkeyPatch) -> None:
     # Page two claims to be page one of two again; total_pages alone would look like the end.
     provider = PagedProvider({1: ['a.example.com'], 2: []}, total_pages=2, echoed={2: 1})
-    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', provider.fetch)
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch_json', provider.fetch)
     execution = await _run(None)
 
     assert provider.served == [1, 2]
@@ -368,16 +378,22 @@ async def test_mismatched_current_page_is_not_read_as_exhaustion(monkeypatch: py
 
 
 @pytest.mark.asyncio
-async def test_unexpected_error_is_reported_without_details(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def fake_fetch(**_kwargs: Any) -> FetcherResponse:
+async def test_unexpected_error_is_reported_without_details(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def fake_fetch(_url: str, **_kwargs: Any) -> FetcherResponse:
         raise RuntimeError('provider-secret-payload')
 
-    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', fake_fetch)
-    report = await whoisfreaks.SearchWhoisFreaks('example.com', 10).process()
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch_json', fake_fetch)
+    with caplog.at_level('INFO'):
+        report = await whoisfreaks.SearchWhoisFreaks('example.com', 10).process()
 
     assert report is not None
     assert report.status == 'failed'
     assert report.stop_reason == 'transport-error'
+    assert 'RuntimeError' in caplog.text
+    assert 'provider-secret-payload' not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -385,11 +401,91 @@ async def test_cancellation_closes_provider_session(
     monkeypatch: pytest.MonkeyPatch,
     provider_session: ProviderSession,
 ) -> None:
-    async def fake_fetch(**_kwargs: Any) -> FetcherResponse:
+    async def fake_fetch(_url: str, **_kwargs: Any) -> FetcherResponse:
         raise asyncio.CancelledError('operator-stop')
 
-    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch', fake_fetch)
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'fetch_json', fake_fetch)
 
     with pytest.raises(asyncio.CancelledError, match='operator-stop'):
         await whoisfreaks.SearchWhoisFreaks('example.com', 10).process()
     assert provider_session.exited is True
+
+
+@pytest.mark.parametrize(
+    ('page_status', 'page_body', 'reason'),
+    [
+        pytest.param(302, '', 'http-302', id='redirect'),
+        pytest.param(429, 'x' * 513, 'http-429', id='oversized-rate-limit'),
+        pytest.param(200, 'x' * 513, 'response-limit', id='oversized-success'),
+        pytest.param(200, 'not-json', 'invalid-response', id='invalid-json'),
+    ],
+)
+@pytest.mark.asyncio
+async def test_later_page_transport_failure_retains_earlier_results(
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port: int,
+    page_status: int,
+    page_body: str,
+    reason: str,
+) -> None:
+    pages: list[str] = []
+    redirect_hits: list[str] = []
+    sessions: list[ClientSession] = []
+
+    async def provider(request: web.Request) -> web.Response:
+        assert request.query['apiKey'] == 'test-key'
+        page = request.query['page']
+        pages.append(page)
+        if page == '1':
+            return web.json_response(_page(1, 2, 'api.example.com').body)
+        headers = {'Location': '/redirect'} if page_status == 302 else None
+        return web.Response(status=page_status, text=page_body, headers=headers)
+
+    async def redirect(request: web.Request) -> web.Response:
+        redirect_hits.append(request.path)
+        return web.json_response(_page(2, 2, 'redirect.example.com').body)
+
+    @contextlib.asynccontextmanager
+    async def open_loopback_session(*, proxy: bool) -> AsyncIterator[ClientSession]:
+        assert proxy is False
+        async with ClientSession() as session:
+            sessions.append(session)
+            yield session
+
+    app = web.Application()
+    app.router.add_get('/provider', provider)
+    app.router.add_get('/redirect', redirect)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', unused_tcp_port).start()
+        monkeypatch.setattr(whoisfreaks.SearchWhoisFreaks, 'URL', f'http://127.0.0.1:{unused_tcp_port}/provider')
+        monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'open_session', open_loopback_session)
+        monkeypatch.setattr(core, 'MAX_PROVIDER_JSON_BYTES', 512)
+        execution = await _run(None)
+    finally:
+        await runner.cleanup()
+
+    assert pages == ['1', '2']
+    assert redirect_hits == []
+    assert len(sessions) == 1
+    assert sessions[0].closed
+    assert (execution.status, execution.stop_reason, execution.result_count) == ('partial', reason, 1)
+
+
+@pytest.mark.asyncio
+async def test_proxy_unavailable_is_reported_in_adapter_and_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    def unavailable_session(*, proxy: bool) -> None:
+        assert proxy is True
+        raise ProxyUnavailableError('proxy-unavailable')
+
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, 'open_session', unavailable_session)
+    search = whoisfreaks.SearchWhoisFreaks('example.com', 10)
+    report = await search.process(proxy=True)
+    assert report is not None
+    assert (report.status, report.stop_reason) == ('failed', 'proxy-unavailable')
+
+    monkeypatch.setattr(whoisfreaks.AsyncFetcher, '_proxy_list', {'http': [], 'socks5': []})
+    outcome = await run_source(SourceRequest('whoisfreaks', 'example.com', 10, 0, True, True))
+    assert (outcome.execution.status, outcome.execution.stop_reason) == ('failed', 'proxy-unavailable')
+    assert outcome.observations == ()

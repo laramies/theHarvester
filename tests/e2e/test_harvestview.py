@@ -211,15 +211,15 @@ def test_schedule_page_creates_and_manages_two_target_passive_schedule(
             json={
                 'schedule_id': 'browser-test',
                 'scheduled_for': '2026-08-20T12:00:00+00:00',
-                'run_ids': ['one', 'two'],
+                'run_ids': ['one'],
                 'skipped_targets': [],
-                'errors': [],
+                'errors': ['example.org: Stored run template is no longer valid'],
             },
         ),
     )
     page.once('dialog', lambda dialog: dialog.accept())
     card.get_by_role('button', name='Run now').click()
-    expect(page.locator('#toast')).to_have_text('Queued 2 run(s); skipped 0.')
+    expect(page.locator('#toast')).to_have_text('Queued 1 run(s), skipped 0, failed 1.')
 
     page.route(
         '**/api/v1/schedules/*/dispatches?limit=1000',

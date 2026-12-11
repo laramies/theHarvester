@@ -179,7 +179,8 @@ class ScheduleDispatcher:
         run_ids: list[str] = []
         skipped_targets: list[str] = []
         errors: list[str] = []
-        validation_errors: list[ValidationError] = []
+        validation_failure_count = 0
+        first_validation_error: ValidationError | None = None
         attempted_count = 0
         template: dict[str, Any] = schedule.run.model_dump()
         dispatches = await self.schedule_store.reserve_dispatches(
@@ -201,15 +202,23 @@ class ScheduleDispatcher:
                 failed = False
                 if existing is None:
                     attempted_count += 1
+                    run_request = None
                     try:
                         run_request = RunRequest.model_validate({**template, 'target': target})
                         await self.run_store.create(run_request, run_id=run_id)
                     except Exception as error:
-                        if isinstance(error, ValidationError):
-                            validation_errors.append(error)
                         existing = await self.run_store.get(run_id)
                         if existing is None:
-                            message = f'{target}: {type(error).__name__}: {error}'
+                            if isinstance(error, ValidationError):
+                                validation_failure_count += 1
+                                if raise_on_all_invalid and first_validation_error is None:
+                                    first_validation_error = error
+                            detail = (
+                                'Stored run template is no longer valid'
+                                if run_request is None or isinstance(error, ValidationError)
+                                else f'{type(error).__name__}: {error}'
+                            )
+                            message = f'{target}: {detail}'
                             await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
                             errors.append(message)
                             failed = True
@@ -225,13 +234,12 @@ class ScheduleDispatcher:
                 await asyncio.sleep(0)
 
         if (
-            raise_on_all_invalid
+            first_validation_error is not None
             and not run_ids
             and not skipped_targets
-            and attempted_count > 0
-            and len(validation_errors) == attempted_count
+            and validation_failure_count == attempted_count
         ):
-            raise validation_errors[0]
+            raise first_validation_error
         if run_ids:
             self.worker.wake()
         return ScheduleDispatchResponse(

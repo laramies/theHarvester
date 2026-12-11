@@ -50,13 +50,14 @@ class SearchProfundis:
                     return SourceExecutionReport('failed', 'invalid-response')
                 return SourceExecutionReport('partial', 'incomplete-enumeration') if partial else None
             case 'credits':
-                if record.get('capped') is True:
-                    return SourceExecutionReport('partial', 'credit-limit')
-                if 'credits_charged' not in record:
+                capped = record.get('capped') is True
+                if 'credits_charged' not in record and not capped:
                     return None
-                charged = record['credits_charged']
+                charged = record.get('credits_charged')
                 if type(charged) is not int or charged < 0:
                     return SourceExecutionReport('failed', 'invalid-response')
+                if capped:
+                    return SourceExecutionReport('partial', 'credit-limit')
                 return 'final-credits'
             case _:
                 return SourceExecutionReport('failed', 'invalid-response')
@@ -108,10 +109,10 @@ class SearchProfundis:
                     self.totalhosts.add(hostname)
         except ResponseStreamError as error:
             return SourceExecutionReport('failed', error.reason)
+        if not saw_final_credits and (report is None or report.stop_reason == 'incomplete-enumeration'):
+            return SourceExecutionReport('failed', 'invalid-response')
         if report is not None:
             return report
-        if not saw_final_credits:
-            return SourceExecutionReport('failed', 'invalid-response')
         if truncated:
             return SourceExecutionReport('completed', 'result-limit')
         return None
