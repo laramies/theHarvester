@@ -1121,7 +1121,7 @@ def test_enqueue_targets_marks_invalid_target_failed_and_continues_batch(tmp_pat
 
         assert len(result.run_ids) == 1
         assert len(result.errors) == 1
-        assert result.errors[0].startswith('example.test: ValueError:')
+        assert result.errors == ['example.test: Stored run template is no longer valid']
         dispatches = await schedule_store.list_dispatches(schedule.schedule_id)
         states = {d.target: d.state for d in dispatches}
         assert states['example.test'] == 'failed'

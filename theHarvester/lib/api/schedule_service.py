@@ -202,6 +202,7 @@ class ScheduleDispatcher:
                 failed = False
                 if existing is None:
                     attempted_count += 1
+                    run_request = None
                     try:
                         run_request = RunRequest.model_validate({**template, 'target': target})
                         await self.run_store.create(run_request, run_id=run_id)
@@ -212,9 +213,11 @@ class ScheduleDispatcher:
                                 validation_failure_count += 1
                                 if raise_on_all_invalid and first_validation_error is None:
                                     first_validation_error = error
-                                detail = 'Stored run template is no longer valid'
-                            else:
-                                detail = f'{type(error).__name__}: {error}'
+                            detail = (
+                                'Stored run template is no longer valid'
+                                if run_request is None or isinstance(error, ValidationError)
+                                else f'{type(error).__name__}: {error}'
+                            )
                             message = f'{target}: {detail}'
                             await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
                             errors.append(message)
