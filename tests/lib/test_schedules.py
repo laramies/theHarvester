@@ -349,9 +349,8 @@ def test_run_now_rejects_an_unavailable_worker_without_creating_runs(tmp_path, m
 
 
 def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypatch) -> None:
-    from pydantic import ValidationError
-
     from theHarvester.lib.api import api, schedule_service
+    from theHarvester.lib.api.schedule_store import ScheduleStore
 
     monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
     monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
@@ -364,7 +363,7 @@ def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypa
 
     real_run_request = schedule_service.RunRequest
     try:
-        real_run_request.model_validate({'target': 'example.test', 'sources': []})
+        real_run_request.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
     except ValidationError as error:
         stale_template_error = error
     else:  # pragma: no cover - the payload above is always invalid
@@ -382,6 +381,10 @@ def test_run_now_maps_a_stale_run_template_to_a_sanitized_503(tmp_path, monkeypa
 
     assert response.status_code == 503
     assert response.json() == {'detail': 'Stored run template is no longer valid'}
+    dispatches = asyncio.run(ScheduleStore().list_dispatches(schedule_id))
+    assert len(dispatches) == 2
+    assert all(dispatch.state == 'failed' for dispatch in dispatches)
+    assert all(dispatch.error == f'{dispatch.target}: Stored run template is no longer valid' for dispatch in dispatches)
 
 
 def test_recurrence_handles_intervals_dst_and_downtime() -> None:
@@ -934,6 +937,66 @@ def test_claim_loss_during_enqueue_leaves_every_target_auditable(tmp_path, monke
     asyncio.run(scenario())
 
 
+def test_claim_loss_after_validation_failure_at_renewal_boundary(tmp_path, monkeypatch) -> None:
+    import theHarvester.lib.api.schedule_service as schedule_service_mod
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import ScheduleDispatcher
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    renew_claim = ScheduleStore.renew_claim
+    renewals = 0
+
+    async def lose_second_renewal(self, schedule_id: str, owner_id: str, *, lease_seconds: int = 60) -> bool:
+        nonlocal renewals
+        renewals += 1
+        if renewals == 1:
+            return await renew_claim(self, schedule_id, owner_id, lease_seconds=lease_seconds)
+        await self.release_claims(owner_id)
+        return False
+
+    monkeypatch.setattr(ScheduleStore, 'renew_claim', lose_second_renewal)
+
+    try:
+        RunRequest.model_validate({'target': 'asset-99.example.test', 'sources': []})
+    except ValidationError as error:
+        target_error = error
+    else:  # pragma: no cover - the payload above is always invalid
+        pytest.fail('expected an invalid RunRequest payload')
+
+    original_validate = RunRequest.model_validate
+
+    def _fail_at_boundary(data):
+        if isinstance(data, dict) and data.get('target') == 'asset-99.example.test':
+            raise target_error
+        return original_validate(data)
+
+    async def scenario() -> None:
+        store = ScheduleStore()
+        due = datetime(2026, 8, 20, 9, tzinfo=UTC)
+        targets = [f'asset-{index}.example.test' for index in range(101)]
+        schedule = await store.create(ScheduleCreate.model_validate(_payload(start_at=due.isoformat(), targets=targets)))
+        claimed = (await store.claim_due('first-owner', now=due, limit=1))[0]
+
+        monkeypatch.setattr(schedule_service_mod.RunRequest, 'model_validate', staticmethod(_fail_at_boundary))
+        with pytest.raises(RuntimeError, match='lost its occurrence claim'):
+            await ScheduleDispatcher(store, RunStore(), worker=ready_worker()).dispatch_claimed(claimed, 'first-owner')
+
+        dispatches = await store.list_dispatches(schedule.schedule_id)
+        assert len(dispatches) == len(targets)
+        assert sum(dispatch.state == 'queued' for dispatch in dispatches) == 99
+        assert sum(dispatch.state == 'failed' for dispatch in dispatches) == 1
+        assert sum(dispatch.state == 'reserved' for dispatch in dispatches) == 1
+        by_target = {dispatch.target: dispatch for dispatch in dispatches}
+        assert by_target['asset-99.example.test'].state == 'failed'
+        assert by_target['asset-100.example.test'].state == 'reserved'
+
+    asyncio.run(scenario())
+
+
 def test_due_schedules_skip_or_queue_while_a_prior_batch_is_active(tmp_path, monkeypatch) -> None:
     from theHarvester.lib.api.run_models import RunRequest
     from theHarvester.lib.api.run_store import RunStore
@@ -1021,3 +1084,150 @@ def test_every_schedule_route_requires_authentication(method, path, tmp_path, mo
         response = client.request(method, path, json=_payload() if method in {'POST', 'PUT'} else None)
 
     assert response.status_code in {401, 403}
+
+
+def test_enqueue_targets_marks_invalid_target_failed_and_continues_batch(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import ScheduleDispatcher
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+
+    async def scenario() -> None:
+        schedule_store = ScheduleStore()
+        run_store = RunStore()
+        schedule = await schedule_store.create(
+            ScheduleCreate.model_validate(_payload(targets=['example.test', 'example.org'])),
+        )
+        dispatcher = ScheduleDispatcher(schedule_store, run_store, worker=ready_worker())
+
+        original_validate = RunRequest.model_validate
+
+        def _validate_one_bad(data):
+            if isinstance(data, dict) and data.get('target') == 'example.test':
+                raise ValueError('bad target')
+            return original_validate(data)
+
+        import theHarvester.lib.api.schedule_service as schedule_service_mod
+
+        monkeypatch.setattr(schedule_service_mod.RunRequest, 'model_validate', staticmethod(_validate_one_bad))
+        result = await dispatcher._enqueue_targets(
+            schedule,
+            scheduled_for=datetime(2026, 8, 20, 13, 0, tzinfo=UTC),
+        )
+
+        assert len(result.run_ids) == 1
+        assert len(result.errors) == 1
+        assert result.errors == ['example.test: Stored run template is no longer valid']
+        dispatches = await schedule_store.list_dispatches(schedule.schedule_id)
+        states = {d.target: d.state for d in dispatches}
+        assert states['example.test'] == 'failed'
+        assert states['example.org'] == 'queued'
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_claimed_marks_invalid_target_failed_and_advances_recurrence(tmp_path, monkeypatch) -> None:
+    import theHarvester.lib.api.schedule_service as schedule_service_mod
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import ScheduleDispatcher
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+
+    try:
+        RunRequest.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
+    except ValidationError as error:
+        target_error = error
+    else:  # pragma: no cover - the payload above is always invalid
+        pytest.fail('expected an invalid RunRequest payload')
+
+    async def scenario() -> None:
+        schedule_store = ScheduleStore()
+        run_store = RunStore()
+        due = datetime(2026, 8, 20, 13, 0, tzinfo=UTC)
+        created = await schedule_store.create(
+            ScheduleCreate.model_validate(_payload(start_at=due.isoformat(), targets=['example.test', 'example.org'])),
+        )
+        claimed = (await schedule_store.claim_due('worker-1', now=due, limit=1))[0]
+
+        original_validate = RunRequest.model_validate
+
+        def _validate_one_bad(data):
+            if isinstance(data, dict) and data.get('target') == 'example.test':
+                raise target_error
+            return original_validate(data)
+
+        monkeypatch.setattr(schedule_service_mod.RunRequest, 'model_validate', staticmethod(_validate_one_bad))
+        await ScheduleDispatcher(schedule_store, run_store, worker=ready_worker()).dispatch_claimed(claimed, 'worker-1')
+
+        updated = await schedule_store.get(created.schedule_id)
+        assert updated is not None
+        assert updated.last_run_at == due.isoformat()
+        assert updated.next_run_at is not None
+        assert datetime.fromisoformat(updated.next_run_at) > due
+        assert updated.last_error == 'example.test: Stored run template is no longer valid'
+
+        dispatches = await schedule_store.list_dispatches(created.schedule_id)
+        by_target = {d.target: d for d in dispatches}
+        assert by_target['example.test'].state == 'failed'
+        assert by_target['example.test'].error == updated.last_error
+        assert by_target['example.org'].state == 'queued'
+
+        runs = await run_store.list_runs(limit=10)
+        assert [run['target'] for run in runs] == ['example.org']
+
+    asyncio.run(scenario())
+
+
+def test_dispatch_now_continues_when_one_target_fails_validation_error(tmp_path, monkeypatch) -> None:
+    import theHarvester.lib.api.schedule_service as schedule_service_mod
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import ScheduleDispatcher
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+
+    try:
+        RunRequest.model_validate({'target': 'example.test', 'sources': ['crtsh'], 'limit': 'private-schedule-input'})
+    except ValidationError as error:
+        target_error = error
+    else:  # pragma: no cover - the payload above is always invalid
+        pytest.fail('expected an invalid RunRequest payload')
+
+    async def scenario() -> None:
+        schedule_store = ScheduleStore()
+        run_store = RunStore()
+        schedule = await schedule_store.create(
+            ScheduleCreate.model_validate(_payload(targets=['example.test', 'example.org'])),
+        )
+        dispatcher = ScheduleDispatcher(schedule_store, run_store, worker=ready_worker())
+        original_validate = RunRequest.model_validate
+
+        def _validate_one_bad(data):
+            if isinstance(data, dict) and data.get('target') == 'example.test':
+                raise target_error
+            return original_validate(data)
+
+        monkeypatch.setattr(schedule_service_mod.RunRequest, 'model_validate', staticmethod(_validate_one_bad))
+        result = await dispatcher.dispatch_now(schedule.schedule_id)
+
+        assert result is not None
+        assert len(result.run_ids) == 1
+        assert result.errors == ['example.test: Stored run template is no longer valid']
+        dispatches = await schedule_store.list_dispatches(schedule.schedule_id)
+        by_target = {d.target: d for d in dispatches}
+        assert by_target['example.test'].state == 'failed'
+        assert by_target['example.test'].error == result.errors[0]
+        assert by_target['example.org'].state == 'queued'
+
+    asyncio.run(scenario())

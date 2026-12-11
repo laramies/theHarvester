@@ -257,6 +257,7 @@ class Core:
         'specstream': ('key',),
         'tomba': ('key', 'secret'),
         'virustotal': ('key',),
+        'whoisfreaks': ('key',),
         'whoisxml': ('key',),
         'windvane': ('key',),
         'zoomeye': ('key',),
@@ -307,6 +308,12 @@ class Core:
         return Core._with_canonical_provider_names(keys['apikeys'])
 
     @staticmethod
+    def configured_api_keys() -> dict:
+        """Return the provider mapping used for credential lookup and readiness."""
+        configured = Core.api_keys()
+        return configured if isinstance(configured, dict) else {}
+
+    @staticmethod
     def _with_canonical_provider_names(configured: dict) -> dict:
         if not isinstance(configured, dict):
             return configured
@@ -332,10 +339,15 @@ class Core:
         return any(configured) if provider in Core._ANY_API_KEY_FIELD else all(configured)
 
     @staticmethod
+    def _provider_api_keys(provider: str) -> dict:
+        configured = Core.configured_api_keys().get(provider)
+        return configured if isinstance(configured, dict) else {}
+
+    @staticmethod
     def _api_key_value(provider: str) -> Any:
-        provider_keys = Core.api_keys()[provider]
+        provider_keys = Core._provider_api_keys(provider)
         fields = Core._API_KEY_FIELDS[provider]
-        values = tuple(provider_keys[field] for field in fields)
+        values = tuple(provider_keys.get(field) for field in fields)
         return values[0] if len(values) == 1 else values
 
     @staticmethod
@@ -356,7 +368,7 @@ class Core:
 
     @staticmethod
     def censys_key() -> tuple[object, object]:
-        credentials = Core.api_keys().get('censys', {})
+        credentials = Core._provider_api_keys('censys')
         return credentials.get('token'), credentials.get('organization_id')
 
     @staticmethod
@@ -365,8 +377,7 @@ class Core:
 
     @staticmethod
     def darkeye_keys() -> tuple[object, object]:
-        credentials = Core.api_keys().get('darkeye', {})
-        return credentials.get('haveibeenransom_key'), credentials.get('breachhouse_key')
+        return Core._api_key_value('darkeye')
 
     @staticmethod
     def dehashed_key() -> str:
@@ -402,7 +413,7 @@ class Core:
 
     @staticmethod
     def hibpverified_key() -> str | None:
-        return Core.api_keys().get('hibpverified', {}).get('key')
+        return Core._api_key_value('hibpverified')
 
     @staticmethod
     def hunter_key() -> str:
@@ -414,7 +425,7 @@ class Core:
 
     @staticmethod
     def jsmon_key() -> str | None:
-        return Core.api_keys().get('jsmon', {}).get('key')
+        return Core._api_key_value('jsmon')
 
     @staticmethod
     def intelx_key() -> str:
@@ -449,12 +460,17 @@ class Core:
         return Core._api_key_value('pentestTools')
 
     @staticmethod
-    def profundis_key() -> str:
-        return Core._api_key_value('profundis')
+    def profundis_settings() -> tuple[Any, Any]:
+        config = Core._provider_api_keys('profundis')
+        return config.get('key'), config.get('max_credits', 10)
+
+    @staticmethod
+    def profundis_key() -> str | None:
+        return Core.profundis_settings()[0]
 
     @staticmethod
     def profundis_max_credits() -> Any:
-        return Core.api_keys()['profundis'].get('max_credits', 10)
+        return Core.profundis_settings()[1]
 
     @staticmethod
     def projectdiscovery_key() -> str:
@@ -466,7 +482,7 @@ class Core:
 
     @staticmethod
     def routeviews_key() -> str | None:
-        value = Core.api_keys().get('routeviews', {}).get('key')
+        value = Core._api_key_value('routeviews')
         return value.strip() if isinstance(value, str) and value.strip() else None
 
     @staticmethod
@@ -496,6 +512,10 @@ class Core:
     @staticmethod
     def virustotal_key() -> str:
         return Core._api_key_value('virustotal')
+
+    @staticmethod
+    def whoisfreaks_key() -> str:
+        return Core._api_key_value('whoisfreaks')
 
     @staticmethod
     def whoisxml_key() -> str:

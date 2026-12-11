@@ -223,7 +223,7 @@ Result types in this table always appear in this order: `subdomains`, `emails`, 
 The `shodan` source contributes subdomains. Shodan host enrichment through `-s` or `--shodan` is a separate action and is not a source result route.
 
 <details>
-<summary><strong>View all 68 discovery sources</strong></summary>
+<summary><strong>View all 69 discovery sources</strong></summary>
 
 | Source | Returns | Activity | API key |
 | --- | --- | :---: | :---: |
@@ -291,6 +291,7 @@ The `shodan` source contributes subdomains. Shodan host enrichment through `-s` 
 | [`urlscan`](https://urlscan.io/) | subdomains, ips, asns, urls | P0 | No |
 | [`virustotal`](https://www.virustotal.com/) | subdomains only | P0 | Required |
 | [`waybackarchive`](https://web.archive.org/) | subdomains only | P0 | No |
+| [`whoisfreaks`](https://whoisfreaks.com/) | subdomains only | P0 | Required |
 | [`whoisxml`](https://subdomains.whoisxmlapi.com/) | subdomains only | P0 | Required |
 | [`windvane`](https://windvane.lichoin.com/) | subdomains, emails, ips | P0 | Optional |
 | [`yahoo`](https://www.yahoo.com/) | subdomains, emails | P0 | No |

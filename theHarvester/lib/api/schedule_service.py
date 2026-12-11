@@ -8,6 +8,8 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from pydantic import ValidationError
+
 from .run_models import RunRequest
 from .run_store import RunStore
 from .run_worker import RunWorkerService  # noqa: TC001 - runtime type-hint resolution requires this import
@@ -63,7 +65,7 @@ class ScheduleDispatcher:
             return None
         if not self.worker.enabled or not self.worker.available:
             raise RuntimeError('theHarvester execution worker is unavailable')
-        return await self._enqueue_targets(schedule, scheduled_for=utc_now_datetime())
+        return await self._enqueue_targets(schedule, scheduled_for=utc_now_datetime(), raise_on_all_invalid=True)
 
     async def dispatch_claimed(self, schedule: ScheduleResponse, owner_id: str) -> None:
         if not await self.schedule_store.renew_claim(schedule.schedule_id, owner_id):
@@ -172,10 +174,14 @@ class ScheduleDispatcher:
         *,
         scheduled_for: datetime,
         claim_owner: str | None = None,
+        raise_on_all_invalid: bool = False,
     ) -> ScheduleDispatchResponse:
         run_ids: list[str] = []
         skipped_targets: list[str] = []
         errors: list[str] = []
+        validation_failure_count = 0
+        first_validation_error: ValidationError | None = None
+        attempted_count = 0
         template: dict[str, Any] = schedule.run.model_dump()
         dispatches = await self.schedule_store.reserve_dispatches(
             schedule.schedule_id,
@@ -185,27 +191,40 @@ class ScheduleDispatcher:
 
         for index, dispatch in enumerate(dispatches, start=1):
             target = dispatch.target
-            run_request = RunRequest.model_validate({**template, 'target': target})
             if dispatch.state != 'reserved':
                 if claim_owner is not None and await self.run_store.get(dispatch.run_id) is not None:
                     run_ids.append(dispatch.run_id)
                 else:
                     skipped_targets.append(target)
-                continue
-            run_id = dispatch.run_id
-            existing = await self.run_store.get(run_id)
-            if existing is None:
-                try:
-                    await self.run_store.create(run_request, run_id=run_id)
-                except Exception as error:
-                    existing = await self.run_store.get(run_id)
-                    if existing is None:
-                        message = f'{target}: {type(error).__name__}: {error}'
-                        await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
-                        errors.append(message)
-                        continue
-            await self.schedule_store.set_dispatch_state(run_id, 'queued')
-            run_ids.append(run_id)
+            else:
+                run_id = dispatch.run_id
+                existing = await self.run_store.get(run_id)
+                failed = False
+                if existing is None:
+                    attempted_count += 1
+                    run_request = None
+                    try:
+                        run_request = RunRequest.model_validate({**template, 'target': target})
+                        await self.run_store.create(run_request, run_id=run_id)
+                    except Exception as error:
+                        existing = await self.run_store.get(run_id)
+                        if existing is None:
+                            if isinstance(error, ValidationError):
+                                validation_failure_count += 1
+                                if raise_on_all_invalid and first_validation_error is None:
+                                    first_validation_error = error
+                            detail = (
+                                'Stored run template is no longer valid'
+                                if run_request is None or isinstance(error, ValidationError)
+                                else f'{type(error).__name__}: {error}'
+                            )
+                            message = f'{target}: {detail}'
+                            await self.schedule_store.set_dispatch_state(run_id, 'failed', message)
+                            errors.append(message)
+                            failed = True
+                if not failed:
+                    await self.schedule_store.set_dispatch_state(run_id, 'queued')
+                    run_ids.append(run_id)
             if index % 100 == 0:
                 if claim_owner is not None and not await self.schedule_store.renew_claim(
                     schedule.schedule_id,
@@ -214,6 +233,13 @@ class ScheduleDispatcher:
                     raise RuntimeError('Scheduler lost its occurrence claim while enqueueing targets')
                 await asyncio.sleep(0)
 
+        if (
+            first_validation_error is not None
+            and not run_ids
+            and not skipped_targets
+            and validation_failure_count == attempted_count
+        ):
+            raise first_validation_error
         if run_ids:
             self.worker.wake()
         return ScheduleDispatchResponse(
