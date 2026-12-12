@@ -32,8 +32,10 @@ class SearchYahoo:
             return None, SourceExecutionReport('partial' if self._pages else 'failed', 'access-denied')
         return response, None
 
+    def _search_url(self, offset: int) -> str:
+        return f'https://{self.server}/search?p=%40{self.word}&b={offset}&pz=10'
+
     async def do_search(self, session) -> SourceExecutionReport | None:
-        base_url = f'https://{self.server}/search?p=%40{self.word}&b=xx&pz=10'
         headers = {'Host': self.server, 'User-Agent': Core.get_browser_user_agent()}
         self._pages = []
         report: SourceExecutionReport | None = None
@@ -43,7 +45,7 @@ class SearchYahoo:
             while True:
                 response = await AsyncFetcher.fetch(
                     session=session,
-                    url=base_url.replace('xx', str(offset)),
+                    url=self._search_url(offset),
                     headers=headers,
                     include_metadata=True,
                 )
@@ -60,7 +62,7 @@ class SearchYahoo:
                 self._pages.append(body)
                 offset += 10
         else:
-            urls = [base_url.replace('xx', str(num)) for num in range(0, self.limit, 10)]
+            urls = [self._search_url(num) for num in range(0, self.limit, 10)]
             responses = await AsyncFetcher.fetch_all(urls, headers=headers, session=session, include_metadata=True)
             seen_finite_pages: set[str] = set()
             for response in responses:
