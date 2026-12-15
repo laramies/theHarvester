@@ -36,7 +36,7 @@ class DnsForce:
         self.query_error_count = 0
         self.query_error_types: set[str] = set()
         self.dnsserver = dnsserver
-        with DNS_NAMES.open('r') as file:
+        with DNS_NAMES.open('r', encoding='utf-8') as file:
             self.list = file.readlines()
         self.list = [f'{word.strip()}.{self.domain}' for word in self.list]
 
