@@ -91,6 +91,24 @@ async def test_scoped_hosts_and_live_addresses_are_returned(
     assert provider_session.exited is True
 
 
+@pytest.mark.asyncio
+async def test_oti_labs_key_calls_the_api_directly(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_session: ProviderSession,
+) -> None:
+    monkeypatch.setattr(otilabs.Core, 'otilabs_key', staticmethod(lambda: 'oti_test-key'))
+    calls = respond(monkeypatch, FetcherResponse(body(), 200, {}))
+    search = otilabs.SearchOTILabs('example.com')
+    report = await search.process()
+
+    assert report is None
+    assert await search.get_hostnames() == {'www.example.com', 'api.example.com', 'old.example.com'}
+    assert [call['url'] for call in calls] == ['https://oti-labs.com/domain/example.com/subdomains']
+    assert calls[0]['params'] == {'wait': '1'}
+    assert provider_session.kwargs['headers'] == {'X-OTI-Key': 'oti_test-key'}
+    assert provider_session.exited is True
+
+
 @pytest.mark.parametrize('key', [None, '', '  '])
 def test_missing_or_blank_key_fails_closed(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
     monkeypatch.setattr(otilabs.Core, 'otilabs_key', staticmethod(lambda: key))
@@ -104,6 +122,7 @@ def test_missing_or_blank_key_fails_closed(monkeypatch: pytest.MonkeyPatch, key:
         (None, 'failed', 'transport-error'),
         (FetcherResponse({}, 401, {}), 'failed', 'access-denied'),
         (FetcherResponse({}, 403, {}), 'failed', 'access-denied'),
+        (FetcherResponse({}, 402, {}), 'failed', 'http-402'),
         (FetcherResponse({}, 429, {}), 'rate-limited', 'http-429'),
         (FetcherResponse({}, 503, {}), 'failed', 'http-503'),
         (FetcherResponse([], 200, {}), 'failed', 'invalid-response'),

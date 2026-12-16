@@ -18,9 +18,14 @@ class SearchOTILabs:
     One request to the subdomains endpoint returns the names the API found in certificate
     transparency logs and passive DNS, and the hosts that resolved when it last checked them.
     ``wait=1`` asks the API to wait for all of its upstream sources before answering.
+
+    The key can be an OTI Labs key (``oti_...``, free at https://oti-labs.com/free-api-key), which is
+    sent to the API directly, or a RapidAPI key, which goes through the RapidAPI gateway.
     """
 
     API_HOST = 'domain-intelligence-api.p.rapidapi.com'
+    OTI_HOST = 'oti-labs.com'
+    OTI_KEY_PREFIX = 'oti_'
 
     def __init__(self, word: str) -> None:
         self.word = word
@@ -32,11 +37,14 @@ class SearchOTILabs:
         self.proxy = False
 
     async def do_search(self) -> SourceExecutionReport | None:
-        headers = {'X-RapidAPI-Key': self.key, 'X-RapidAPI-Host': self.API_HOST}
+        if self.key.startswith(self.OTI_KEY_PREFIX):
+            host, headers = self.OTI_HOST, {'X-OTI-Key': self.key}
+        else:
+            host, headers = self.API_HOST, {'X-RapidAPI-Key': self.key, 'X-RapidAPI-Host': self.API_HOST}
         async with AsyncFetcher.open_session(headers=headers, proxy=self.proxy, request_timeout=60) as session:
             response = await AsyncFetcher.fetch(
                 session=session,
-                url=f'https://{self.API_HOST}/domain/{self.word}/subdomains',
+                url=f'https://{host}/domain/{self.word}/subdomains',
                 params={'wait': '1'},
                 json=True,
                 include_metadata=True,
