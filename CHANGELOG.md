@@ -108,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
 - Wrote legacy XML reports in UTF-8 on all platforms and restored the CLI's display of newly found rows after DNS brute force.
 - Preserved provider HTTP, transport, and malformed-response failures in saved source outcomes so incomplete collection remains uncertain in hostname comparisons; restored JSON response decoding for DeHashed and Leak-Lookup.
+- Kept the parent hostname of wildcard certificate names from Censys and VirusTotal, for example `dev.example.com` for `*.dev.example.com`, instead of dropping the name.
 - Made explicit HTTP proxy mode fail closed with a sanitized `proxy-unavailable` source outcome, and kept one proxy identity and session across the CriminalIP scan, poll, and report conversation.
 - Reused one connection pool, proxy identity, and cookie jar across Censys and GitHub Code pagination while keeping provider sessions isolated and cancellation-safe.
 - Sent a stable, versioned theHarvester identity with provider and API requests while preserving explicit browser identities for sources that require them.

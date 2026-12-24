@@ -87,7 +87,7 @@ class SearchVirustotal:
             if not isinstance(value, str):
                 malformed = True
                 return
-            if hostname := normalize_scoped_hostname(value.replace('"', ''), word):
+            if hostname := normalize_scoped_hostname(value.replace('"', '').strip().removeprefix('*.'), word):
                 hostnames.add(hostname)
 
         for item in data:

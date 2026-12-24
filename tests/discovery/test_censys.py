@@ -10,6 +10,7 @@ import pytest
 from theHarvester.discovery import censysearch
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.lib.core import FetcherResponse
+from theHarvester.lib.source_runner import SourceRequest, run_source
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
@@ -365,3 +366,21 @@ def test_deprecated_censys_sdk_is_not_a_runtime_dependency() -> None:
 
 
 pytestmark = pytest.mark.provider_contract('censys')
+
+
+@pytest.mark.asyncio
+async def test_wildcard_certificate_names_keep_their_parent_hostname(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(censysearch.Core, 'censys_key', lambda: ('platform-token', None))
+
+    async def fake_post_fetch(_url: str, **_kwargs: Any) -> FetcherResponse:
+        hit = {'certificate_v1': {'resource': {'names': ['*.dev.example.com', 'www.example.com']}}}
+        return FetcherResponse({'result': {'hits': [hit], 'next_page_token': ''}}, 200, {})
+
+    monkeypatch.setattr(censysearch.AsyncFetcher, 'post_fetch', fake_post_fetch)
+
+    outcome = await run_source(
+        SourceRequest('censys', 'example.com', limit=10, start=0, proxy=False, include_hostnames=True)
+    )
+
+    hostnames = {item.value for item in outcome.observations if item.kind == 'hostname'}
+    assert hostnames == {'dev.example.com', 'www.example.com'}
