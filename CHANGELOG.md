@@ -104,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the nonfunctional ThreatCrowd source because its service hostnames terminate at deleted AWS load balancers and return NXDOMAIN; OTX remains available through its separate adapter.
 
 ### Fixed
+- Kept only names of the target domain from reverse DNS lookups: `mail.notexample.com` is no longer listed for `example.com`, and names in upper case are no longer lost.
 - Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
 - Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now use UTF-8 first and fall back to the system encoding if UTF-8 decoding fails.
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
