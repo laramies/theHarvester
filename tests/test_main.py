@@ -3938,6 +3938,36 @@ async def test_api_scan_reports_exhausted_retries_truthfully(
 
 
 @pytest.mark.asyncio
+async def test_api_scan_records_wildcard_indistinguishable_stop_reason_for_catchall_site(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    async def detect_schema(self, _path: str = '') -> str:
+        return 'https'
+
+    async def fetch(*_args, **_kwargs) -> FetcherResponse:
+        return FetcherResponse(body='', status=200, headers={})
+
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    monkeypatch.setattr(theharvester_main.api_endpoints.SearchApiEndpoints, '_detect_schema', detect_schema)
+    monkeypatch.setattr(theharvester_main.api_endpoints.SearchApiEndpoints, '_load_wordlist', lambda _self: ['/api', '/v1'])
+    monkeypatch.setattr(theharvester_main.api_endpoints.AsyncFetcher, 'fetch', fetch)
+    caplog.set_level(logging.INFO, logger='theHarvester.output')
+
+    result = await theharvester_main.start(
+        EnumerationOptions(api_scan=True, domain='example.com', quiet=True),
+        return_completed_result=True,
+    )
+
+    execution = next(item for item in result[-1].active_evidence.executions if item.action == 'api-scan')
+    assert execution.status == 'completed'
+    assert execution.result_count == 0
+    assert execution.error_type is None
+    assert execution.stop_reason == 'wildcard-indistinguishable'
+    assert 'API scanning stopped with reason: wildcard-indistinguishable.' in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_takeover_without_hosts_is_skipped_without_starting(monkeypatch: pytest.MonkeyPatch) -> None:
     class UnexpectedTakeOver:
         def __init__(self, _hosts: list[str], **_kwargs: object) -> None:

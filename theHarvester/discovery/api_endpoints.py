@@ -1,6 +1,7 @@
 """Check common API paths on an authorized target."""
 
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -10,7 +11,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import quote, urljoin, urlparse
+from uuid import uuid4
 
 import aiohttp
 
@@ -28,6 +30,121 @@ _DIAGNOSTIC_RESPONSE_HEADERS = {
     'www-authenticate',
 }
 _MISSING_ENDPOINT_STATUSES = frozenset({404, 410})
+_PATH_REFLECTION_PLACEHOLDER = '<th-path>'
+_PATH_REFLECTION_PLACEHOLDER_BYTES = _PATH_REFLECTION_PLACEHOLDER.encode('ascii')
+
+
+@dataclass(frozen=True, slots=True)
+class _ResponseFingerprint:
+    status: int
+    content_type: str
+    location: str
+    body_size: int
+    body_sha256: str
+    body_truncated: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _CatchallBaseline:
+    fingerprint: _ResponseFingerprint
+    reflects_path: bool
+    match_body_hash: bool
+    min_body_size: int
+    max_body_size: int
+    json_keys: frozenset[str] | None = None
+
+
+def _extract_response_bytes(response: object) -> bytes:
+    try:
+        content_value = getattr(response, 'body', getattr(response, 'content', b''))
+        content = content_value.encode() if isinstance(content_value, str) else content_value
+        return content if isinstance(content, bytes) else b''
+    except TypeError, AttributeError:
+        return b''
+
+
+def _extract_response_headers(response: object) -> dict[str, str]:
+    try:
+        return dict(getattr(response, 'headers', {}))
+    except TypeError, ValueError, AttributeError:
+        return {}
+
+
+def _path_variants(path: str) -> tuple[str, ...]:
+    if not path or path == '/':
+        return ()
+    candidates = [
+        quote(path, safe=''),
+        quote(path, safe='/'),
+        path,
+        path.rstrip('/'),
+        path.lstrip('/'),
+        path.strip('/'),
+    ]
+    return tuple(sorted({item for item in candidates if item}, key=len, reverse=True))
+
+
+def _normalize_text_reflection(text: str, path: str) -> str:
+    if not text:
+        return text
+    normalized = text
+    for variant in _path_variants(path):
+        normalized = normalized.replace(variant, _PATH_REFLECTION_PLACEHOLDER)
+    return normalized
+
+
+def _normalize_bytes_reflection(data: bytes, path: str) -> bytes:
+    if not data:
+        return data
+    normalized = data
+    for variant in _path_variants(path):
+        normalized = normalized.replace(variant.encode('utf-8'), _PATH_REFLECTION_PLACEHOLDER_BYTES)
+    return normalized
+
+
+def _response_reflects_token(body: bytes, location: str, path: str) -> bool:
+    token = path.strip('/')
+    if not token:
+        return False
+    return token.encode('utf-8') in body or token in location
+
+
+def _json_dict_keys(body: bytes) -> frozenset[str] | None:
+    if not body:
+        return None
+    try:
+        parsed = json.loads(body)
+    except json.JSONDecodeError, TypeError, UnicodeDecodeError:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    return frozenset(key for key in parsed if isinstance(key, str))
+
+
+def _build_response_fingerprint(
+    path: str,
+    response: object,
+    *,
+    body_truncated: bool,
+    normalize_reflection: bool,
+) -> tuple[_ResponseFingerprint, bytes]:
+    status = getattr(response, 'status', 0)
+    headers = _extract_response_headers(response)
+    raw_content_type = next((value for name, value in headers.items() if name.casefold() == 'content-type'), '')
+    content_type = raw_content_type.split(';', 1)[0].strip().casefold()
+    raw_location = next((value for name, value in headers.items() if name.casefold() == 'location'), '')
+    location = _normalize_text_reflection(raw_location, path) if normalize_reflection else raw_location
+    body = _extract_response_bytes(response)
+    normalized_body = _normalize_bytes_reflection(body, path) if normalize_reflection else body
+    fingerprint = _ResponseFingerprint(
+        status=status,
+        content_type=content_type,
+        location=location,
+        body_size=len(normalized_body),
+        body_sha256=hashlib.sha256(normalized_body).hexdigest(),
+        body_truncated=body_truncated,
+    )
+    return fingerprint, normalized_body
 
 
 @dataclass
@@ -147,6 +264,8 @@ class SearchApiEndpoints:
         self.runtime_seconds = runtime_seconds
         self.response_body_limit = response_body_limit
         self.stop_reason: str | None = None
+        self._catchall_baseline: _CatchallBaseline | None = None
+        self.catchall_filtered_count = 0
 
         default_wordlist = DATA_DIR / 'wordlists' / 'api_endpoints.txt'
         self.wordlist = wordlist or str(default_wordlist)
@@ -418,6 +537,8 @@ class SearchApiEndpoints:
         self.request_error_types.clear()
         self.request_count = 0
         self.stop_reason = None
+        self._catchall_baseline = None
+        self.catchall_filtered_count = 0
         connector: aiohttp.BaseConnector | None = None
         session: aiohttp.ClientSession | None = None
         cancellation: asyncio.CancelledError | None = None
@@ -458,6 +579,10 @@ class SearchApiEndpoints:
                 schema = await self._detect_schema(endpoints[0]) if self.exact_paths else await self._detect_schema()
             self.logger.info(f'Detected schema for {self.word}: {schema}')
 
+            if not self.exact_paths:
+                async with asyncio.timeout_at(deadline):
+                    await self._probe_catchall_control(schema, endpoints)
+
             self.logger.info(f'Prepared {len(endpoints)} endpoints to scan with concurrency {self.concurrency}')
             urls = [f'{schema}://{self.word}{endpoint}' for endpoint in endpoints]
             job_indexes = iter(range(len(urls)))
@@ -486,6 +611,14 @@ class SearchApiEndpoints:
                 raise worker_error
             if task_errors:
                 raise task_errors[0]
+
+            if (
+                self.stop_reason is None
+                and self._catchall_baseline is not None
+                and self.catchall_filtered_count > 0
+                and not self.found_endpoints
+            ):
+                self.stop_reason = 'wildcard-indistinguishable'
 
             self.logger.info(f'API endpoint scan completed. Found {len(self.found_endpoints)} endpoints.')
 
@@ -604,6 +737,138 @@ class SearchApiEndpoints:
             self.logger.error(f'Error loading wordlist {self.wordlist}: {e}')
             return []
 
+    def _new_control_path(self, excluded: set[str]) -> str:
+        while True:
+            candidate = f'/th-{uuid4().hex}'
+            if candidate not in excluded:
+                excluded.add(candidate)
+                return candidate
+
+    async def _fetch_control_probe(self, url: str, headers: dict[str, str]) -> tuple[FetcherResponse, bool] | None:
+        if self.stop_reason in {'request-limit', 'runtime-limit'}:
+            return None
+        if not self._claim_request():
+            return None
+        saved_error_count = self.request_error_count
+        saved_error_types = set(self.request_error_types)
+        saved_stop_reason = self.stop_reason
+        try:
+            response, body_truncated = await self._fetch_response(url, 'GET', headers)
+        except ResponseStreamError as error:
+            if error.reason == 'response-limit' and error.status is not None:
+                response = FetcherResponse(body='', status=error.status, headers=error.headers)
+                body_truncated = True
+            else:
+                return None
+        except TimeoutError, aiohttp.ClientError, OSError, TypeError, ValueError, AttributeError:
+            return None
+        finally:
+            if self.stop_reason not in {'request-limit', 'runtime-limit'}:
+                self.request_error_count = saved_error_count
+                self.request_error_types = saved_error_types
+                self.stop_reason = saved_stop_reason
+        if response is None:
+            return None
+        status = getattr(response, 'status', 0)
+        if status == 0 or status in _MISSING_ENDPOINT_STATUSES or status in {429, 503}:
+            return None
+        return response, body_truncated
+
+    async def _probe_catchall_control(self, schema: str, endpoints: list[str]) -> None:
+        headers = self._get_headers()
+        excluded = set(endpoints)
+        first_path = self._new_control_path(excluded)
+        first_probe = await self._fetch_control_probe(f'{schema}://{self.word}{first_path}', headers)
+        if first_probe is None:
+            return
+        second_path = self._new_control_path(excluded)
+        second_probe = await self._fetch_control_probe(f'{schema}://{self.word}{second_path}', headers)
+        if second_probe is None:
+            return
+        first_response, first_truncated = first_probe
+        second_response, second_truncated = second_probe
+        first_headers = _extract_response_headers(first_response)
+        second_headers = _extract_response_headers(second_response)
+        first_location = next((value for name, value in first_headers.items() if name.casefold() == 'location'), '')
+        second_location = next((value for name, value in second_headers.items() if name.casefold() == 'location'), '')
+        reflects_path = _response_reflects_token(
+            _extract_response_bytes(first_response), first_location, first_path
+        ) and _response_reflects_token(_extract_response_bytes(second_response), second_location, second_path)
+        first_fp, first_body = _build_response_fingerprint(
+            first_path,
+            first_response,
+            body_truncated=first_truncated,
+            normalize_reflection=reflects_path,
+        )
+        second_fp, second_body = _build_response_fingerprint(
+            second_path,
+            second_response,
+            body_truncated=second_truncated,
+            normalize_reflection=reflects_path,
+        )
+        if first_fp == second_fp:
+            self._catchall_baseline = _CatchallBaseline(
+                fingerprint=first_fp,
+                reflects_path=reflects_path,
+                match_body_hash=True,
+                min_body_size=first_fp.body_size,
+                max_body_size=first_fp.body_size,
+            )
+            self.logger.info(f'Detected catch-all HTTP {first_fp.status} response baseline for {self.word}')
+            return
+        if (
+            first_fp.status == second_fp.status
+            and first_fp.content_type == second_fp.content_type
+            and first_fp.location == second_fp.location
+            and not first_fp.body_truncated
+            and not second_fp.body_truncated
+        ):
+            max_size = max(first_fp.body_size, second_fp.body_size)
+            margin = max(64, int(max_size * 0.05))
+            if abs(first_fp.body_size - second_fp.body_size) <= margin:
+                first_keys = _json_dict_keys(first_body)
+                second_keys = _json_dict_keys(second_body)
+                if (first_keys is None) != (second_keys is None):
+                    return
+                if first_keys is not None and first_keys != second_keys:
+                    return
+                self._catchall_baseline = _CatchallBaseline(
+                    fingerprint=first_fp,
+                    reflects_path=reflects_path,
+                    match_body_hash=False,
+                    min_body_size=max(0, min(first_fp.body_size, second_fp.body_size) - margin),
+                    max_body_size=max_size + margin,
+                    json_keys=first_keys,
+                )
+                self.logger.info(f'Detected dynamic catch-all HTTP {first_fp.status} response baseline for {self.word}')
+
+    def _matches_catchall(self, url: str, method: str, response: object, *, body_truncated: bool = False) -> bool:
+        baseline = self._catchall_baseline
+        if baseline is None or method != 'GET':
+            return False
+        status = getattr(response, 'status', 0)
+        if status == 0 or status in _MISSING_ENDPOINT_STATUSES:
+            return False
+        candidate_fp, candidate_body = _build_response_fingerprint(
+            urlparse(url).path,
+            response,
+            body_truncated=body_truncated,
+            normalize_reflection=baseline.reflects_path,
+        )
+        if baseline.match_body_hash:
+            return candidate_fp == baseline.fingerprint
+        if (
+            candidate_fp.status != baseline.fingerprint.status
+            or candidate_fp.content_type != baseline.fingerprint.content_type
+            or candidate_fp.location != baseline.fingerprint.location
+            or candidate_fp.body_truncated
+            or not (baseline.min_body_size <= candidate_fp.body_size <= baseline.max_body_size)
+        ):
+            return False
+        if baseline.json_keys is not None:
+            return _json_dict_keys(candidate_body) == baseline.json_keys
+        return True
+
     async def _check_endpoint(self, url: str) -> EndpointResult | None:
         """Request one endpoint and describe it when it exists.
 
@@ -634,6 +899,12 @@ class SearchApiEndpoints:
                         self.request_error_count += 1
                         self.request_error_types.add('TransportError')
                         break
+                    if self._matches_catchall(url, method, response, body_truncated=body_truncated):
+                        self.endpoints.add(url)
+                        self.methods.add(method)
+                        self.status_codes.add(response.status)
+                        self.catchall_filtered_count += 1
+                        return None
                     result = self._process_response(url, method, response, response_time, body_truncated=body_truncated)
                     if result is None:
                         if response.status in _MISSING_ENDPOINT_STATUSES:
@@ -647,10 +918,17 @@ class SearchApiEndpoints:
                     if error.reason == 'response-limit':
                         response_time = asyncio.get_running_loop().time() - start_time
                         if error.status is not None:
+                            truncated_response = FetcherResponse(body='', status=error.status, headers=error.headers)
+                            if self._matches_catchall(url, method, truncated_response, body_truncated=True):
+                                self.endpoints.add(url)
+                                self.methods.add(method)
+                                self.status_codes.add(error.status)
+                                self.catchall_filtered_count += 1
+                                return None
                             result = self._process_response(
                                 url,
                                 method,
-                                FetcherResponse(body='', status=error.status, headers=error.headers),
+                                truncated_response,
                                 response_time,
                                 body_truncated=True,
                             )

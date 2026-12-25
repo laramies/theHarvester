@@ -15,6 +15,7 @@ from aiodns import DNSResolver
 from theHarvester.lib import hostchecker
 from theHarvester.lib.cancellation import drain_tasks_after_cancellation
 from theHarvester.lib.core import DATA_DIR
+from theHarvester.lib.dns_consensus import wildcard_control_names
 from theHarvester.lib.hostnames import normalize_scoped_hostname
 
 if TYPE_CHECKING:
@@ -36,10 +37,53 @@ class DnsForce:
         self.stop_reason: str | None = None
         self.query_error_count = 0
         self.query_error_types: set[str] = set()
+        self.wildcard_filtered_count = 0
         self.dnsserver = dnsserver
         with DNS_NAMES.open('r', encoding='utf-8') as file:
             self.list = file.readlines()
         self.list = [f'{word.strip()}.{self.domain}' for word in self.list]
+
+    def _wildcard_parent(self, host: str) -> str:
+        normalized_domain = self.domain.strip().lower().rstrip('.')
+        if not normalized_domain or host == normalized_domain or not host.endswith(f'.{normalized_domain}'):
+            return ''
+        return host.partition('.')[2]
+
+    async def _wildcard_signatures(self, hosts: list[str]) -> dict[str, set[hostchecker.HostDnsRecords]]:
+        parents = tuple(dict.fromkeys(parent for host in hosts if (parent := self._wildcard_parent(host))))
+        if not parents:
+            return {}
+        control_parents: dict[str, str] = {}
+        for parent in parents:
+            for control_name in wildcard_control_names(parent):
+                control_parents[control_name] = parent
+        control_checker = hostchecker.Checker(
+            list(control_parents),
+            nameservers=self.dnsserver,
+            concurrency=50,
+            request_limit=None,
+            runtime_seconds=None,
+        )
+        await control_checker.check()
+        signatures: dict[str, set[hostchecker.HostDnsRecords]] = {}
+        for control_name, parent in control_parents.items():
+            record = control_checker.records.get(control_name)
+            if record is not None and (record.addresses or record.cnames):
+                signatures.setdefault(parent, set()).add(record)
+        return signatures
+
+    @staticmethod
+    def _snapshot_records(records: dict[str, hostchecker.HostDnsRecords]) -> tuple[list[str], list[str], list[str]]:
+        realhosts = sorted(records)
+        resolved = sorted(
+            (f'{host}:{",".join(records[host].addresses)}' if records[host].addresses else host for host in realhosts),
+            key=hostchecker.host_ip_sort_key,
+        )
+        addresses = sorted(
+            {address for record in records.values() for address in record.addresses},
+            key=hostchecker.ip_sort_key,
+        )
+        return resolved, realhosts, addresses
 
     async def run(self):
         logger.info(f'Starting DNS brute forcing with {len(self.list)} words')
@@ -56,7 +100,27 @@ class DnsForce:
         self.stop_reason = getattr(checker, 'stop_reason', None)
         self.query_error_count = getattr(checker, 'query_error_count', 0)
         self.query_error_types = set(getattr(checker, 'query_error_types', set()))
-        return resolved_pair, hosts, ips
+        self.wildcard_filtered_count = 0
+        if not hosts or not self.records:
+            return resolved_pair, hosts, ips
+        control_signatures = await self._wildcard_signatures(hosts)
+        if not control_signatures:
+            return resolved_pair, hosts, ips
+        filtered_records: dict[str, hostchecker.HostDnsRecords] = {}
+        for host in hosts:
+            record = self.records.get(host)
+            if record is None:
+                continue
+            parent = self._wildcard_parent(host)
+            if parent and record in control_signatures.get(parent, set()):
+                self.wildcard_filtered_count += 1
+                continue
+            filtered_records[host] = record
+        if not self.wildcard_filtered_count:
+            return resolved_pair, hosts, ips
+        logger.info(f'Filtered {self.wildcard_filtered_count} wildcard-indistinguishable DNS brute-force hosts')
+        self.records = filtered_records
+        return self._snapshot_records(filtered_records)
 
 
 IP_REGEX = r'\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}'
