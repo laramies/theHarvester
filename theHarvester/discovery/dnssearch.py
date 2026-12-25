@@ -15,6 +15,7 @@ from aiodns import DNSResolver
 from theHarvester.lib import hostchecker
 from theHarvester.lib.cancellation import drain_tasks_after_cancellation
 from theHarvester.lib.core import DATA_DIR
+from theHarvester.lib.hostnames import normalize_scoped_hostname
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -36,7 +37,7 @@ class DnsForce:
         self.query_error_count = 0
         self.query_error_types: set[str] = set()
         self.dnsserver = dnsserver
-        with DNS_NAMES.open('r') as file:
+        with DNS_NAMES.open('r', encoding='utf-8') as file:
             self.list = file.readlines()
         self.list = [f'{word.strip()}.{self.domain}' for word in self.list]
 
@@ -277,9 +278,9 @@ def generate_postprocessing_callback(target: str, **allhosts: list[str]) -> Call
     """Return a callback that appends matching PTR hostnames to each collection."""
 
     def append_matching_hosts(host: str) -> None:
-        if host and target in host:
+        if hostname := normalize_scoped_hostname(host, target):
             for __name, __hosts in allhosts.items():
-                if host not in __hosts:
-                    __hosts.append(host)
+                if hostname not in __hosts:
+                    __hosts.append(hostname)
 
     return append_matching_hosts

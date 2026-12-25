@@ -48,6 +48,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added root contributor and security policies, structured issue forms, repository agent guidance, discovery terminology, and an operator-focused documentation wiki ([d090a29a](https://github.com/laramies/theHarvester/commit/d090a29a), [7c491ef5](https://github.com/laramies/theHarvester/commit/7c491ef5), [8b9d420b](https://github.com/laramies/theHarvester/commit/8b9d420b)).
 
 ### Changed
+- `-f NAME` now strips only a trailing `.xml`, `.json`, or `.jsonl` extension (case-insensitive) and keeps other dots, so `-f example.com` now writes `example.com.json`, `example.com.jsonl`, and `example.com.xml` instead of `example.json`, `example.jsonl`, and `example.xml`. Scripts that read the old names should use `-f example` to keep them. Reports written earlier stay at their old paths and are not renamed. Nested extensions follow the same rule: an old `-f archive.json.bak` run wrote `archive.json.json`, `archive.json.jsonl`, and `archive.json.xml`, and `-f archive.json.jsonl` keeps those names, while `-f archive.json` strips `.json` and writes `archive.*`.
+- The OTI Labs source also accepts an OTI Labs key (`oti_...`, free at https://oti-labs.com/free-api-key) in `otilabs.key`, which is sent to the API directly as `X-OTI-Key`; any other key is still used as a RapidAPI key through the RapidAPI gateway.
 - Scoped `--proxies` to supported HTTP(S) requests while allowing DNS queries through operator-selected recursive resolvers in the same run.
 - Raised the minimum supported Python version to 3.14, selected it for source checkouts, and limited release validation to that runtime.
 - Replaced the maintenance-only UltraJSON dependency with Python's standard `json` module for provider payloads and legacy reports, removing the native runtime extension without changing JSONL or API serialization.
@@ -102,6 +104,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the nonfunctional ThreatCrowd source because its service hostnames terminate at deleted AWS load balancers and return NXDOMAIN; OTX remains available through its separate adapter.
 
 ### Fixed
+- Kept only names of the target domain from reverse DNS lookups: `mail.notexample.com` is no longer listed for `example.com`, and names in upper case are no longer lost.
 - Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
 - Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now use UTF-8 first and fall back to the system encoding if UTF-8 decoding fails.
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
