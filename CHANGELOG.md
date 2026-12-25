@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Kept hosts found with `-c` and `-r` when `-d` has upper-case letters, surrounding whitespace, or a trailing dot, such as `Example.com`, and when `-r` is used with an internationalized domain.
+
 ## [5.0.0] - 2026-12-30
 
 ### Upgrade notes
