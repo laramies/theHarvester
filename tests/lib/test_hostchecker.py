@@ -810,3 +810,105 @@ async def test_check_sorts_multi_answer_ip_addresses_numerically(monkeypatch: py
         '2001:db8::2',
         '2001:db8::10',
     ]
+
+
+@pytest.mark.asyncio
+async def test_dns_force_filters_wildcard_indistinguishable_hosts_and_keeps_distinct_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    distinct_a: dict[str, list[str]] = {
+        'api.example.com': ['192.0.2.99'],
+        'dual.example.com': ['192.0.2.1', '192.0.2.99'],
+    }
+
+    class WildcardResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def query_dns(self, host: str, record_type: str):
+            if host == 'alias.example.com':
+                if record_type == 'CNAME':
+                    return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(cname='target.example.net.'))])
+                return SimpleNamespace(answer=[])
+            if record_type == 'A':
+                ips = distinct_a.get(host, ['192.0.2.1'])
+                return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(addr=ip)) for ip in ips])
+            return SimpleNamespace(answer=[])
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(hostchecker.aiodns, 'DNSResolver', WildcardResolver)
+    dns_force = dnssearch.DnsForce('example.com', ['192.0.2.53'])
+    dns_force.list = ['www.example.com', 'mail.example.com', 'api.example.com', 'dual.example.com', 'alias.example.com']
+
+    resolved, hosts, ips = await dns_force.run()
+
+    assert hosts == ['alias.example.com', 'api.example.com', 'dual.example.com']
+    assert resolved == [
+        'alias.example.com',
+        'api.example.com:192.0.2.99',
+        'dual.example.com:192.0.2.1,192.0.2.99',
+    ]
+    assert ips == ['192.0.2.1', '192.0.2.99']
+    assert set(dns_force.records) == {'alias.example.com', 'api.example.com', 'dual.example.com'}
+    assert dns_force.wildcard_filtered_count == 2
+
+
+@pytest.mark.asyncio
+async def test_dns_force_returns_empty_when_all_hosts_match_wildcard(monkeypatch: pytest.MonkeyPatch) -> None:
+    class WildcardResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def query_dns(self, _host: str, record_type: str):
+            if record_type == 'A':
+                return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(addr='192.0.2.1'))])
+            return SimpleNamespace(answer=[])
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(hostchecker.aiodns, 'DNSResolver', WildcardResolver)
+    dns_force = dnssearch.DnsForce('example.com', ['192.0.2.53'])
+    dns_force.list = ['a.example.com', 'b.example.com', 'c.example.com']
+
+    resolved, hosts, ips = await dns_force.run()
+
+    assert (resolved, hosts, ips) == ([], [], [])
+    assert dns_force.records == {}
+    assert dns_force.wildcard_filtered_count == 3
+
+
+@pytest.mark.asyncio
+async def test_dns_force_filters_rotating_wildcard_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    wildcard_pool = ('192.0.2.1', '192.0.2.2')
+    counter = 0
+
+    class RotatingWildcardResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def query_dns(self, host: str, record_type: str):
+            nonlocal counter
+            if record_type != 'A':
+                return SimpleNamespace(answer=[])
+            if host == 'real.example.com':
+                return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(addr='192.0.2.50'))])
+            addr = wildcard_pool[counter % len(wildcard_pool)]
+            counter += 1
+            return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(addr=addr))])
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(hostchecker.aiodns, 'DNSResolver', RotatingWildcardResolver)
+    dns_force = dnssearch.DnsForce('example.com', ['192.0.2.53'])
+    dns_force.list = ['one.example.com', 'two.example.com', 'three.example.com', 'real.example.com']
+
+    resolved, hosts, ips = await dns_force.run()
+
+    assert hosts == ['real.example.com']
+    assert resolved == ['real.example.com:192.0.2.50']
+    assert ips == ['192.0.2.50']
+    assert dns_force.wildcard_filtered_count == 3

@@ -973,7 +973,7 @@ async def test_api_endpoint_scan_uses_only_observational_http_methods(monkeypatc
 
     await search.do_search()
 
-    assert methods == ['GET', 'HEAD', 'OPTIONS']
+    assert methods == ['GET', 'GET', 'HEAD', 'OPTIONS']
 
 
 @pytest.mark.asyncio
@@ -1020,10 +1020,12 @@ async def test_api_endpoint_scan_exposes_shared_fetcher_metadata(monkeypatch: py
     async def detect_schema() -> str:
         return 'https'
 
-    async def fetch(*_args, **kwargs):
+    async def fetch(*_args, url: str = '', **kwargs):
         assert kwargs['include_metadata'] is True
         assert kwargs['request_timeout'] == 10
         assert kwargs['response_byte_limit'] == 1024 * 1024
+        if not url.endswith('/api'):
+            return FetcherResponse(body='not found', status=404, headers={'content-type': 'text/plain'})
         return FetcherResponse(
             body='{"status":"ok"}',
             status=200,
@@ -1099,7 +1101,7 @@ async def test_api_endpoint_scan_allows_an_operator_selected_private_target(monk
 
     await search.do_search()
 
-    assert requests == [True, True, True]
+    assert requests == [True, True, True, True]
 
 
 @pytest.mark.asyncio
@@ -1123,7 +1125,7 @@ async def test_api_endpoint_scan_uses_a_configured_proxy(monkeypatch) -> None:
 
     await search.do_search()
 
-    assert requests == [(False, False), (False, False), (False, False)]
+    assert requests == [(False, False), (False, False), (False, False), (False, False)]
 
 
 @pytest.mark.asyncio
@@ -1171,7 +1173,7 @@ async def test_api_endpoint_scan_builds_one_socks_proxy_session(monkeypatch: pyt
 
     assert connector_calls == [(proxy, 'socks5')]
     assert len(owned_sessions) == 1
-    assert requests == [(owned_sessions[0], False)] * 3
+    assert requests == [(owned_sessions[0], False)] * 4
     assert owned_sessions[0].closed is True
 
 
@@ -1233,3 +1235,179 @@ def test_default_wordlist_is_the_packaged_api_wordlist() -> None:
 
     assert Path(search.wordlist).is_file()
     assert search._load_wordlist()
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_suppresses_catchall_responses_and_sets_stop_reason(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server_context: ssl.SSLContext,
+) -> None:
+    requests: list[tuple[str, str]] = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                try:
+                    request = await reader.readuntil(b'\r\n\r\n')
+                except asyncio.IncompleteReadError:
+                    break
+                method, path, _ = request.decode().split(' ', 2)
+                requests.append((method, path))
+                writer.write(b'HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: keep-alive\r\n\r\n')
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, '127.0.0.1', 0, ssl=tls_server_context)
+    port = server.sockets[0].getsockname()[1]
+    search = api_endpoints.SearchApiEndpoints(
+        f'127.0.0.1:{port}',
+        concurrency=1,
+        verify_ssl=False,
+    )
+    search.common_api_paths = ['/api', '/v1/users', '/swagger.json']
+    monkeypatch.setattr(search, '_load_wordlist', lambda: [])
+
+    try:
+        await search.do_search()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert search.get_found_endpoints() == {}
+    assert search.get_interesting_endpoints() == {}
+    assert search.get_results_summary()['found_endpoints'] == 0
+    assert search.catchall_filtered_count == 3
+    assert search.stop_reason == 'wildcard-indistinguishable'
+    assert len(search.get_endpoints()) == 3
+    assert search.get_status_codes() == {200}
+    assert {method for method, _path in requests} == {'GET'}
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_keeps_distinct_endpoints_on_spa_catchall_server(
+    monkeypatch: pytest.MonkeyPatch,
+    tls_server_context: ssl.SSLContext,
+) -> None:
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                try:
+                    request = await reader.readuntil(b'\r\n\r\n')
+                except asyncio.IncompleteReadError:
+                    break
+                _method, path, _ = request.decode().split(' ', 2)
+                if path == '/api/v1/users':
+                    body = b'{"users": []}'
+                    content_type = b'application/json'
+                else:
+                    body = b'<!doctype html><html><body><div id="root"></div></body></html>'
+                    content_type = b'text/html; charset=utf-8'
+                writer.write(
+                    b'HTTP/1.1 200 OK\r\nContent-Type: '
+                    + content_type
+                    + b'\r\nContent-Length: '
+                    + str(len(body)).encode()
+                    + b'\r\nConnection: keep-alive\r\n\r\n'
+                    + body
+                )
+                await writer.drain()
+        finally:
+            writer.close()
+            await writer.wait_closed()
+
+    server = await asyncio.start_server(handle, '127.0.0.1', 0, ssl=tls_server_context)
+    port = server.sockets[0].getsockname()[1]
+    search = api_endpoints.SearchApiEndpoints(
+        f'127.0.0.1:{port}',
+        concurrency=2,
+        verify_ssl=False,
+    )
+    search.common_api_paths = ['/api', '/api/v1/users', '/admin', '/graphql']
+    monkeypatch.setattr(search, '_load_wordlist', lambda: [])
+
+    try:
+        await search.do_search()
+    finally:
+        server.close()
+        await server.wait_closed()
+
+    assert list(search.get_found_endpoints()) == [f'https://127.0.0.1:{port}/api/v1/users']
+    assert search.catchall_filtered_count == 3
+    assert search.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_suppresses_path_reflecting_catchall_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com', concurrency=1)
+    search.common_api_paths = ['/missing', '/health']
+    monkeypatch.setattr(search, '_load_wordlist', lambda: [])
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(*_args, url: str = '', **_kwargs) -> FetcherResponse:
+        path = url.removeprefix('https://example.com')
+        if path == '/health':
+            return FetcherResponse(body='{"ok": true}', status=200, headers={'content-type': 'application/json'})
+        return FetcherResponse(
+            body=f'<html>Cannot GET {path}</html>',
+            status=200,
+            headers={'content-type': 'text/html'},
+        )
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+
+    await search.do_search()
+
+    assert list(search.get_found_endpoints()) == ['https://example.com/health']
+    assert search.catchall_filtered_count == 1
+    assert search.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_suppresses_dynamic_body_catchall_responses(monkeypatch: pytest.MonkeyPatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com', concurrency=1)
+    search.common_api_paths = ['/guess-a', '/guess-b', '/api/status']
+    nonce = 0
+    monkeypatch.setattr(search, '_load_wordlist', lambda: [])
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(*_args, url: str = '', **_kwargs) -> FetcherResponse:
+        nonlocal nonce
+        if url.endswith('/api/status'):
+            return FetcherResponse(body='{"status": "ok"}', status=200, headers={'content-type': 'application/json'})
+        nonce += 1
+        return FetcherResponse(
+            body=f'<html><body><div id="root" data-nonce="{nonce:08x}"></div></body></html>',
+            status=200,
+            headers={'content-type': 'text/html'},
+        )
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+
+    await search.do_search()
+
+    assert list(search.get_found_endpoints()) == ['https://example.com/api/status']
+    assert search.catchall_filtered_count == 2
+    assert search.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_respects_request_limit_during_catchall_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com', concurrency=1, request_limit=2)
+    search.common_api_paths = ['/api', '/health']
+    monkeypatch.setattr(search, '_load_wordlist', lambda: [])
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(*_args, **_kwargs) -> FetcherResponse:
+        return FetcherResponse(body='', status=200, headers={})
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+
+    await search.do_search()
+
+    assert search.request_count == 2
+    assert search.stop_reason == 'request-limit'
+    assert search.get_found_endpoints() == {}

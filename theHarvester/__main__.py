@@ -1294,6 +1294,8 @@ async def run_api_scan(
             api_scan_status = 'partial' if any(api_action_groups.values()) else 'failed'
             api_error_type = next(iter(sorted(api_scanner.request_error_types)), None)
             api_stop_reason = scanner_stop_reason
+        elif scanner_stop_reason == 'wildcard-indistinguishable':
+            api_stop_reason = scanner_stop_reason
         elif api_request_errors:
             api_scan_status = 'partial'
             api_error_type = next(iter(sorted(api_scanner.request_error_types)), None)
