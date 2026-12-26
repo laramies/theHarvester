@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlsplit
 
 from theHarvester.lib.core import AsyncFetcher, Core, ResponseStreamError
+from theHarvester.lib.hostnames import normalize_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,7 @@ class SearchCommoncrawl:
     RUNTIME_SECONDS = 120.0
 
     def __init__(self, word: str, limit: int | None = 500) -> None:
-        self.word = word.lower().rstrip('.')
+        self.word = normalize_hostname(word)
         self.limit = max(limit, 0) if limit is not None else None
         self.totalhosts: set[str] = set()
         self.proxy = False
