@@ -184,6 +184,7 @@ def test_source_factories_match_the_catalog() -> None:
         ('thc', 'theHarvester.lib.source_runner.thc.SearchThc', ('example.test', 25), {}),
         ('tomba', 'theHarvester.lib.source_runner.tombasearch.SearchTomba', ('example.test', 25, 5), {}),
         ('urlscan', 'theHarvester.lib.source_runner.urlscan.SearchUrlscan', ('example.test', 25), {}),
+        ('vantaprism', 'theHarvester.lib.source_runner.vantaprism.SearchVantaPrism', ('example.test',), {}),
         ('virustotal', 'theHarvester.lib.source_runner.virustotal.SearchVirustotal', ('example.test', 25), {}),
         (
             'waybackarchive',

@@ -223,7 +223,7 @@ Result types in this table always appear in this order: `subdomains`, `emails`, 
 The `shodan` source contributes subdomains. Shodan host enrichment through `-s` or `--shodan` is a separate action and is not a source result route.
 
 <details>
-<summary><strong>View all 69 discovery sources</strong></summary>
+<summary><strong>View all 70 discovery sources</strong></summary>
 
 | Source | Returns | Activity | API key |
 | --- | --- | :---: | :---: |
@@ -289,6 +289,7 @@ The `shodan` source contributes subdomains. Shodan host enrichment through `-s` 
 | [`thc`](https://ip.thc.org/) | subdomains only | P0 | No |
 | [`tomba`](https://tomba.io/) | subdomains, emails | P0 | Required |
 | [`urlscan`](https://urlscan.io/) | subdomains, ips, asns, urls | P0 | No |
+| [`vantaprism`](https://docs.vantaprism.io/free-osint-api/overview) | subdomains, urls | P0 | No |
 | [`virustotal`](https://www.virustotal.com/) | subdomains only | P0 | Required |
 | [`waybackarchive`](https://web.archive.org/) | subdomains only | P0 | No |
 | [`whoisfreaks`](https://whoisfreaks.com/) | subdomains only | P0 | Required |
