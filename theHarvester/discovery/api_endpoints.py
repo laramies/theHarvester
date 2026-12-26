@@ -582,7 +582,7 @@ class SearchApiEndpoints:
     def _load_wordlist(self) -> list[str]:
         """Load and filter endpoint paths from the wordlist."""
         try:
-            with open(self.wordlist) as f:
+            with open(self.wordlist, encoding='utf-8') as f:
                 lines = [line.strip() for line in f if line.strip() and not line.strip().startswith('#')]
 
             endpoints = [line if line.startswith('/') else f'/{line}' for line in lines]
