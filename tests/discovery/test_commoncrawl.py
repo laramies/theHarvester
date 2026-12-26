@@ -115,6 +115,39 @@ async def test_process_uses_unique_indexes_from_latest_catalog_year_window_and_s
     assert all(old_endpoint not in url for url in requested_urls)
 
 
+@pytest.mark.asyncio
+async def test_process_normalizes_idn_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    catalog = [
+        {
+            'id': 'CC-MAIN-2026-30',
+            'cdx-api': 'https://index.commoncrawl.org/CC-MAIN-2026-30-index',
+            'to': '2026-07-12T00:00:00',
+        }
+    ]
+
+    async def fake_fetch_all(urls: list[str], **kwargs: object) -> list[object]:
+        if urls == ['https://index.commoncrawl.org/collinfo.json']:
+            return [catalog]
+        responses: list[object] = []
+        for url in urls:
+            query = parse_qs(urlsplit(url).query)
+            if query.get('showNumPages') == ['true']:
+                responses.append('{"pages": 1}')
+            elif query['url'] == ['*.xn--mnchen-3ya.example.test']:
+                responses.append('{"url":"https://api.xn--mnchen-3ya.example.test/v1"}')
+            else:
+                responses.append('{"url":"https://example.test.attacker.test/"}')
+        return responses
+
+    install_fetcher(monkeypatch, fake_fetch_all)
+
+    search = commoncrawl.SearchCommoncrawl('München.Example.TEST.')
+    report = await search.process()
+
+    assert report is None
+    assert await search.get_hostnames() == {'api.xn--mnchen-3ya.example.test'}
+
+
 def test_unlimited_index_selection_has_no_local_history_window() -> None:
     catalog = [
         {
