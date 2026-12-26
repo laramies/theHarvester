@@ -1,5 +1,6 @@
 import asyncio
 import json
+import locale
 import ssl
 from pathlib import Path
 from types import SimpleNamespace
@@ -1233,3 +1234,17 @@ def test_default_wordlist_is_the_packaged_api_wordlist() -> None:
 
     assert Path(search.wordlist).is_file()
     assert search._load_wordlist()
+
+
+def test_wordlist_is_read_as_utf8_under_non_utf8_locale(tmp_path) -> None:
+    wordlist = tmp_path / 'api_endpoints.txt'
+    wordlist.write_bytes(b'/caf\xc3\xa9\n')
+    scan = api_endpoints.SearchApiEndpoints('example.com', wordlist=str(wordlist), exact_paths=True)
+    original = locale.setlocale(locale.LC_CTYPE)
+    try:
+        locale.setlocale(locale.LC_CTYPE, 'C')
+        if locale.getencoding().lower() == 'utf-8':
+            pytest.skip('UTF-8 mode overrides the C locale encoding')
+        assert scan._load_wordlist() == ['/caf\u00e9']
+    finally:
+        locale.setlocale(locale.LC_CTYPE, original)
