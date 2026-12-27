@@ -1193,3 +1193,80 @@ async def test_https_discovery_aligns_each_candidate_sni_and_host(tls_server_con
         (f'portal.example.com:{port}', 'portal.example.com'),
     ]
     assert all(observation.tls_verified is False for observation in result.observations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('error', 'phase'),
+    [
+        (ssl.SSLError('handshake failure'), 'tls'),
+        (ConnectionResetError('connection reset'), 'connect'),
+        (BrokenPipeError('broken pipe'), 'connect'),
+        (asyncio.IncompleteReadError(b'', 10), 'connect'),
+    ],
+)
+async def test_probe_classifies_socket_and_tls_errors(error: Exception, phase: str) -> None:
+    class FailingSession:
+        def get(self, *_args: object, **_kwargs: object) -> object:
+            raise error
+
+    observation = await virtual_host_module._probe(
+        FailingSession(),  # type: ignore[arg-type]
+        VirtualHostRequest(endpoint='https://192.0.2.20/', scope='example.com', candidates=('admin.example.com',)),
+        'admin.example.com',
+    )
+
+    assert observation.phase == phase
+    assert observation.error_type == type(error).__name__
+
+
+@pytest.mark.asyncio
+async def test_probe_batch_keeps_headers_when_body_read_fails() -> None:
+    class Content:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+            self.sent = False
+
+        async def read(self, _size: int) -> bytes:
+            if self.fail:
+                raise ConnectionResetError('connection reset while reading body')
+            if self.sent:
+                return b''
+            self.sent = True
+            return b'portal page'
+
+    class Response:
+        def __init__(self, fail: bool) -> None:
+            self.status = 302 if fail else 200
+            self.headers = {'Location': '/login'} if fail else {}
+            self.content = Content(fail)
+
+        async def __aenter__(self) -> 'Response':
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class Session:
+        def get(self, *_args: object, **kwargs: object) -> Response:
+            headers = kwargs.get('headers') or {}
+            return Response(str(headers.get('Host', '')).startswith('admin.'))
+
+    completed: dict[int, ProbeObservation] = {}
+    await virtual_host_module._probe_batch(
+        Session(),  # type: ignore[arg-type]
+        VirtualHostRequest(endpoint='https://192.0.2.20/', scope='example.com', candidates=('admin.example.com', 'portal.example.com')),
+        ('admin.example.com', 'portal.example.com'),
+        completed,
+    )
+
+    failed = completed[0]
+    assert failed.phase == 'headers'
+    assert failed.status == 302
+    assert failed.location == '/login'
+    assert failed.error_type == 'ConnectionResetError'
+    survivor = completed[1]
+    assert survivor.phase == 'body'
+    assert survivor.status == 200
+    assert survivor.body == b'portal page'
+    assert survivor.error_type is None
