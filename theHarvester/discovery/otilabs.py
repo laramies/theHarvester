@@ -19,8 +19,8 @@ class SearchOTILabs:
     transparency logs and passive DNS, and the hosts that resolved when it last checked them.
     ``wait=1`` asks the API to wait for all of its upstream sources before answering.
 
-    The key can be an OTI Labs key (``oti_...``, free at https://oti-labs.com/free-api-key), which is
-    sent to the API directly, or a RapidAPI key, which goes through the RapidAPI gateway.
+    OTI Labs keys (``oti_...``) go directly to the API. RapidAPI keys go to the gateway.
+    Both routes use a single authenticated request without following redirects.
     """
 
     API_HOST = 'domain-intelligence-api.p.rapidapi.com'
@@ -46,6 +46,7 @@ class SearchOTILabs:
                 session=session,
                 url=f'https://{host}/domain/{self.word}/subdomains',
                 params={'wait': '1'},
+                follow_redirects=False,
                 json=True,
                 include_metadata=True,
             )

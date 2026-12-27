@@ -49,7 +49,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - `-f NAME` now strips only a trailing `.xml`, `.json`, or `.jsonl` extension (case-insensitive) and keeps other dots, so `-f example.com` now writes `example.com.json`, `example.com.jsonl`, and `example.com.xml` instead of `example.json`, `example.jsonl`, and `example.xml`. Scripts that read the old names should use `-f example` to keep them. Reports written earlier stay at their old paths and are not renamed. Nested extensions follow the same rule: an old `-f archive.json.bak` run wrote `archive.json.json`, `archive.json.jsonl`, and `archive.json.xml`, and `-f archive.json.jsonl` keeps those names, while `-f archive.json` strips `.json` and writes `archive.*`.
-- The OTI Labs source also accepts an OTI Labs key (`oti_...`, free at https://oti-labs.com/free-api-key) in `otilabs.key`, which is sent to the API directly as `X-OTI-Key`; any other key is still used as a RapidAPI key through the RapidAPI gateway.
+- The OTI Labs source accepts an [OTI Labs key](https://oti-labs.com/free-api-key) (`oti_...`) in `otilabs.key` for direct API access. Other keys continue to use the RapidAPI gateway. Neither route follows HTTP redirects.
 - Scoped `--proxies` to supported HTTP(S) requests while allowing DNS queries through operator-selected recursive resolvers in the same run.
 - Raised the minimum supported Python version to 3.14, selected it for source checkouts, and limited release validation to that runtime.
 - Replaced the maintenance-only UltraJSON dependency with Python's standard `json` module for provider payloads and legacy reports, removing the native runtime extension without changing JSONL or API serialization.
