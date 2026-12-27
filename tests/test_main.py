@@ -1362,6 +1362,20 @@ async def test_explicit_dns_resolvers_normalizing_empty_fail_closed(monkeypatch:
 
 
 @pytest.mark.asyncio
+async def test_resolver_file_with_utf8_bom_is_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    resolver_file = tmp_path / 'resolvers.txt'
+    resolver_file.write_text('192.0.2.53\n', encoding='utf-8-sig')
+
+    response = await theharvester_main.start(
+        EnumerationOptions(domain='example.com', source='', dns_resolve=str(resolver_file), quiet=True),
+        return_completed_result=True,
+    )
+
+    assert response[-1].active_evidence.executions[0].stop_reason == 'no-input'
+
+
+@pytest.mark.asyncio
 async def test_requested_dns_resolve_without_inputs_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
 
