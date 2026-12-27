@@ -132,4 +132,38 @@ async def test_yahoo_cancellation_propagates(monkeypatch: pytest.MonkeyPatch) ->
         await yahoosearch.SearchYahoo('example.com', None).process()
 
 
+@pytest.mark.parametrize('target', ['xxx.test', 'maxx.test'], ids=['xx-in-label', 'xx-at-end'])
+@pytest.mark.asyncio
+async def test_yahoo_paging_keeps_a_target_that_contains_the_offset_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+) -> None:
+    finite_urls: list[str] = []
+
+    async def fake_fetch_all(urls: list[str] | set[str], **_kwargs: Any) -> list[FetcherResponse]:
+        finite_urls.extend(urls)
+        return [FetcherResponse('', 200, {}) for _url in urls]
+
+    monkeypatch.setattr(yahoosearch.AsyncFetcher, 'fetch_all', fake_fetch_all)
+
+    await yahoosearch.SearchYahoo(target, 20).process()
+
+    assert finite_urls == [
+        f'https://search.yahoo.com/search?p=%40{target}&b=0&pz=10',
+        f'https://search.yahoo.com/search?p=%40{target}&b=10&pz=10',
+    ]
+
+    cursor_urls: list[str] = []
+
+    async def fake_fetch(**kwargs: Any) -> FetcherResponse:
+        cursor_urls.append(kwargs['url'])
+        return FetcherResponse('', 200, {})
+
+    monkeypatch.setattr(yahoosearch.AsyncFetcher, 'fetch', fake_fetch)
+
+    await yahoosearch.SearchYahoo(target, None).process()
+
+    assert cursor_urls == [f'https://search.yahoo.com/search?p=%40{target}&b=0&pz=10']
+
+
 pytestmark = pytest.mark.provider_contract('yahoo')

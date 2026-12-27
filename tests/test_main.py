@@ -94,10 +94,10 @@ async def test_cli_rejects_removed_dns_server_flag(
 @pytest.mark.parametrize(
     ('filename', 'directory', 'stem'),
     [
-        ('LPT1.report', 'cwd', '_LPT1' if os.name == 'nt' else 'LPT1'),
+        ('LPT1.report', 'cwd', '_LPT1.report' if os.name == 'nt' else 'LPT1.report'),
         (os.path.join('~', '..', 'report'), 'home', 'report'),
         ('~/report', 'home', 'report'),
-        ('regular.report', 'cwd', 'regular'),
+        ('regular.report', 'cwd', 'regular.report'),
     ],
 )
 def test_cli_writes_reports_to_the_expected_directory(
@@ -120,6 +120,37 @@ def test_cli_writes_reports_to_the_expected_directory(
     assert exit_info.value.code == 0
     assert {report.relative_to(tmp_path).as_posix() for report in tmp_path.glob('*/*')} == {
         f'{directory}/{stem}.{suffix}' for suffix in ('json', 'jsonl', 'xml')
+    }
+
+
+@pytest.mark.parametrize(
+    ('filenames', 'stems'),
+    [
+        (['example.com'], {'example.com'}),
+        (['scan_v1.2'], {'scan_v1.2'}),
+        (['example.com', 'example.org'], {'example.com', 'example.org'}),
+        (['example.com.json'], {'example.com'}),
+        (['example.com.JSONL'], {'example.com'}),
+        (['report.xml'], {'report'}),
+        (['reports/acme.corp'], {'acme.corp'}),
+    ],
+)
+def test_cli_report_names_keep_dots_and_strip_only_report_extensions(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, filenames: list[str], stems: set[str]
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    monkeypatch.setattr(theharvester_main, 'run_source_jobs', AsyncMock(return_value=()))
+
+    for filename in filenames:
+        argv = ['theHarvester', '-d', 'example.test', '-b', 'crtsh', '--quiet', '-f', filename]
+        monkeypatch.setattr(sys, 'argv', argv)
+        with pytest.raises(SystemExit) as exit_info:
+            asyncio.run(theharvester_main.start())
+        assert exit_info.value.code == 0
+
+    assert {report.name for report in tmp_path.iterdir()} == {
+        f'{stem}.{suffix}' for stem in stems for suffix in ('json', 'jsonl', 'xml')
     }
 
 

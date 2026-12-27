@@ -144,6 +144,29 @@ class TestCertspotterSearch:
         assert await search.get_hostnames() == {'api.example.com', 'example.com', 'www.example.com'}
 
     @pytest.mark.asyncio
+    async def test_search_normalizes_idn_target(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        pages = [
+            [{'id': '1', 'dns_names': ['API.XN--MNCHEN-3YA.EXAMPLE.TEST.', '*.xn--mnchen-3ya.example.test']}],
+            [],
+        ]
+        requested_urls: list[str] = []
+
+        async def fake_fetch_all(urls: list[str], **_kwargs: Any) -> list[FetcherResponse]:
+            requested_urls.extend(urls)
+            return certspotter_response(pages.pop(0))
+
+        monkeypatch.setattr(certspottersearch.AsyncFetcher, 'fetch_all', fake_fetch_all)
+        search = certspottersearch.SearchCertspoter('München.Example.TEST.')
+        report = await search.process()
+
+        assert report is None
+        assert await search.get_hostnames() == {
+            'api.xn--mnchen-3ya.example.test',
+            'xn--mnchen-3ya.example.test',
+        }
+        assert parse_qs(urlparse(requested_urls[0]).query)['domain'] == ['xn--mnchen-3ya.example.test']
+
+    @pytest.mark.asyncio
     async def test_search_preserves_results_when_rate_limited(
         self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
     ) -> None:

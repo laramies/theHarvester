@@ -31,6 +31,15 @@ async def test_failed_response_body_is_not_logged(monkeypatch, caplog) -> None:
     assert '500' in caplog.text
 
 
+def test_idn_target_is_normalized(monkeypatch) -> None:
+    monkeypatch.setattr(criminalip.Core, 'criminalip_key', lambda: 'test-key')
+
+    search = criminalip.SearchCriminalIP('München.Example.TEST.')
+
+    assert search.word == 'xn--mnchen-3ya.example.test'
+    assert search._normalize_host('API.XN--MNCHEN-3YA.EXAMPLE.TEST.') == 'api.xn--mnchen-3ya.example.test'
+
+
 @pytest.mark.asyncio
 async def test_parser_handles_missing_legacy_fields(monkeypatch) -> None:
     monkeypatch.setattr(criminalip.Core, 'criminalip_key', lambda: 'test-key')

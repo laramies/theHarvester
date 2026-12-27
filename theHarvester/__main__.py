@@ -151,6 +151,15 @@ def sanitize_filename(filename: str) -> str:
     return filename
 
 
+REPORT_EXTENSIONS = frozenset({'.xml', '.json', '.jsonl'})
+
+
+def report_base_name(filename: str) -> str:
+    """Return the base for NAME.xml, NAME.json and NAME.jsonl, dropping only a trailing report extension."""
+    base, extension = os.path.splitext(filename)
+    return base if extension.lower() in REPORT_EXTENSIONS else filename
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the theHarvester command-line parser."""
     parser = argparse.ArgumentParser(
@@ -1432,6 +1441,7 @@ async def start(
             filename = os.path.join(dirname, basename)
         else:
             filename = sanitize_filename(filename)
+    report_base = report_base_name(filename)
     run_started_at = datetime.now(UTC)
     run_id = completed_run_id or uuid4()
 
@@ -2294,8 +2304,8 @@ async def start(
     if filename != '':
         output_logger.info('\n[*] Reporting started.')
         try:
-            filename = os.path.splitext(filename)[0] + '.xml'
-            async with await anyio.open_file(filename, 'w+', encoding='UTF-8') as file:
+            xml_filename = f'{report_base}.xml'
+            async with await anyio.open_file(xml_filename, 'w+', encoding='UTF-8') as file:
                 for chunk in iter_xml_report(
                     command_args=sys.argv[1:],
                     emails=all_emails,
@@ -2329,8 +2339,8 @@ async def start(
 
     if filename != '':
         try:
-            filename = os.path.splitext(filename)[0] + '.json'
-            async with await anyio.open_file(filename, 'w+') as fp:
+            json_filename = f'{report_base}.json'
+            async with await anyio.open_file(json_filename, 'w+') as fp:
                 await fp.write(
                     json_report(
                         command_args=sys.argv[1:],
@@ -2355,7 +2365,7 @@ async def start(
 
     if filename and completed_result is not None:
         try:
-            jsonl_filename = os.path.splitext(filename)[0] + '.jsonl'
+            jsonl_filename = f'{report_base}.jsonl'
             async with await anyio.open_file(jsonl_filename, 'w+', encoding='UTF-8') as fp:
                 await fp.write(completed_result.jsonl())
             output_logger.info('[*] JSONL File saved.')

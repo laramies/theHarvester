@@ -81,6 +81,7 @@ async def test_scoped_hosts_and_live_addresses_are_returned(
         'https://domain-intelligence-api.p.rapidapi.com/domain/example.com/subdomains'
     ]
     assert calls[0]['session'] is provider_session
+    assert calls[0]['follow_redirects'] is False
     assert calls[0]['params'] == {'wait': '1'}
     assert calls[0]['json'] is True and calls[0]['include_metadata'] is True
     assert provider_session.kwargs['headers'] == {
@@ -88,6 +89,25 @@ async def test_scoped_hosts_and_live_addresses_are_returned(
         'X-RapidAPI-Host': 'domain-intelligence-api.p.rapidapi.com',
     }
     assert provider_session.kwargs['proxy'] is True
+    assert provider_session.exited is True
+
+
+@pytest.mark.asyncio
+async def test_oti_labs_key_calls_the_api_directly(
+    monkeypatch: pytest.MonkeyPatch,
+    provider_session: ProviderSession,
+) -> None:
+    monkeypatch.setattr(otilabs.Core, 'otilabs_key', staticmethod(lambda: 'oti_test-key'))
+    calls = respond(monkeypatch, FetcherResponse(body(), 200, {}))
+    search = otilabs.SearchOTILabs('example.com')
+    report = await search.process()
+
+    assert report is None
+    assert await search.get_hostnames() == {'www.example.com', 'api.example.com', 'old.example.com'}
+    assert [call['url'] for call in calls] == ['https://oti-labs.com/domain/example.com/subdomains']
+    assert calls[0]['follow_redirects'] is False
+    assert calls[0]['params'] == {'wait': '1'}
+    assert provider_session.kwargs['headers'] == {'X-OTI-Key': 'oti_test-key'}
     assert provider_session.exited is True
 
 
@@ -102,8 +122,10 @@ def test_missing_or_blank_key_fails_closed(monkeypatch: pytest.MonkeyPatch, key:
     ('response', 'status', 'reason'),
     [
         (None, 'failed', 'transport-error'),
+        (FetcherResponse('', 302, {'location': 'https://other.example.test/'}), 'failed', 'http-302'),
         (FetcherResponse({}, 401, {}), 'failed', 'access-denied'),
         (FetcherResponse({}, 403, {}), 'failed', 'access-denied'),
+        (FetcherResponse({}, 402, {}), 'failed', 'http-402'),
         (FetcherResponse({}, 429, {}), 'rate-limited', 'http-429'),
         (FetcherResponse({}, 503, {}), 'failed', 'http-503'),
         (FetcherResponse([], 200, {}), 'failed', 'invalid-response'),

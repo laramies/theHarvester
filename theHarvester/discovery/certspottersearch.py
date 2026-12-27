@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, FetcherResponse
+from theHarvester.lib.hostnames import normalize_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport, SourceReportStatus
 
 logger = logging.getLogger(__name__)
@@ -15,7 +16,7 @@ class SearchCertspoter:
     """
 
     def __init__(self, word: str) -> None:
-        self.word = word.strip().lower().rstrip('.')
+        self.word = normalize_hostname(word)
         self.totalhosts: set = set()
         self.proxy = False
         self._report: SourceExecutionReport | None = None

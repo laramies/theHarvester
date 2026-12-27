@@ -6,6 +6,7 @@ from urllib.parse import urlparse
 from theHarvester.discovery.constants import MissingKey, get_delay
 from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse
+from theHarvester.lib.hostnames import normalize_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
 
 if TYPE_CHECKING:
@@ -16,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 class SearchCriminalIP:
     def __init__(self, word: str) -> None:
-        self.word = word.lower().strip()
+        self.word = normalize_hostname(word)
         self.totalhosts: set = set()
         self.totalips: set = set()
         self.asns: set = set()
