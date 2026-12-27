@@ -14,13 +14,13 @@ Select only the providers needed for the task. Do not treat a provider key, bug-
 | --- | --- | --- |
 | `-r`, `--dns-resolve` | Resolver-facing | Resolves discovered names to A, AAAA, and CNAME records. |
 | `-n`, `--dns-lookup` | Resolver-facing | Performs reverse DNS across discovered `/24` ranges. |
-| `-c`, `--dns-brute` | Resolver-facing | Tries candidate subdomains against DNS. |
+| `-c`, `--dns-brute` | Resolver-facing | Tries candidate subdomains against DNS plus randomized per-parent wildcard control queries. |
 | `-t`, `--take-over` | Target-facing | Checks discovered hosts for takeover indicators. |
 | `-s`, `--shodan` | Provider-facing | Enriches discovered hosts through Shodan. |
 | `--routeviews` | Provider-facing | Queries RouteViews for external routing relationships. |
 | `--vhost`, `--vhost-*` | Target-facing | Probes literal IP endpoints with candidate SNI and HTTP `Host` values. |
 | `--screenshot DIR` | Target-facing | Opens discovered web services in a browser. |
-| `-a`, `--api-scan` | Target-facing | Requests common API paths from the target. |
+| `-a`, `--api-scan` | Target-facing | Requests common API paths from the target plus two randomized catch-all control probes unless `-w FILE` / `exact_paths=True` restricts requests strictly to supplied paths. |
 
 ### DNS actions
 
@@ -29,6 +29,12 @@ Hostname resolution deduplicates discovered names, then queries A, AAAA, and CNA
 Reverse DNS deduplicates addresses across overlapping `/24` ranges. It uses a separate run-wide phase with up to 20 active PTR jobs and per-query timeouts, but no default request-count or runtime ceiling.
 
 Use `--dns-resolvers IPS_OR_FILE` to select resolver addresses for DNS brute force, reverse lookup, or recursive DNS without enabling hostname resolution. `--dns-resolve [IPS_OR_FILE]` selects resolvers and enables hostname resolution.
+
+DNS brute force (`-c`, `--dns-brute`) generates randomized nonexistent control labels under each parent domain to detect wildcard DNS baselines and filter out wildcard-indistinguishable guesses.
+
+### API-path scanning
+
+Default API-path scans (`-a`, `--api-scan` without `-w FILE`) send two randomized nonexistent path probes before testing guessed wordlist entries so catch-all HTTP responses can be detected and filtered. When an operator supplies an explicit wordlist via `-w FILE` (or instantiates `SearchApiEndpoints(..., exact_paths=True)`), theHarvester skips those generated catch-all probes and limits requests strictly to the operator-supplied paths.
 
 ### RouteViews
 

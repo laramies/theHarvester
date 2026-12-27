@@ -85,7 +85,7 @@ AUTHORIZED_DOMAIN='replace-with-a-domain-you-control'
 uv run theHarvester -d "$AUTHORIZED_DOMAIN" -c
 ```
 
-DNS brute force actively tests candidate names. Do not run it against `example.com` or an unrelated third-party domain.
+DNS brute force actively tests candidate names and sends randomized nonexistent wildcard-control queries per parent domain so answers indistinguishable from a wildcard DNS baseline are filtered out. Do not run it against `example.com` or an unrelated third-party domain.
 
 ## Recursive DNS
 
@@ -164,6 +164,8 @@ uv run theHarvester -d "$AUTHORIZED_DOMAIN" -a
 ```
 
 Provide a custom path wordlist with `-w FILE`. This sends requests directly to the target and must be explicitly in scope.
+
+During a default `-a` / `--api-scan` run (guessed paths), theHarvester also sends two randomized nonexistent catch-all control probes to identify catch-all servers and drop indistinguishable responses (recording `stop_reason='wildcard-indistinguishable'` when every guessed path matches the catch-all baseline). Passing `-w FILE` (or calling `SearchApiEndpoints(..., exact_paths=True)`) enables the exact-path exception: catch-all control probes are skipped so requests stay strictly limited to the paths you supplied.
 
 ## Diagnose one provider
 
