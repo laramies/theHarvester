@@ -1,4 +1,5 @@
 import asyncio
+import builtins
 import json
 import locale
 import ssl
@@ -1236,15 +1237,31 @@ def test_default_wordlist_is_the_packaged_api_wordlist() -> None:
     assert search._load_wordlist()
 
 
-def test_wordlist_is_read_as_utf8_under_non_utf8_locale(tmp_path) -> None:
+def _force_default_open_encoding(monkeypatch, encoding: str) -> None:
+    real_open = builtins.open
+
+    def open_with_default(file, mode='r', *args, **kwargs):
+        if 'b' not in mode and not args and 'encoding' not in kwargs:
+            kwargs['encoding'] = encoding
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', open_with_default)
+
+
+def test_wordlist_is_read_as_utf8_under_non_utf8_locale(tmp_path, monkeypatch) -> None:
     wordlist = tmp_path / 'api_endpoints.txt'
     wordlist.write_bytes(b'/caf\xc3\xa9\n')
     scan = api_endpoints.SearchApiEndpoints('example.com', wordlist=str(wordlist), exact_paths=True)
-    original = locale.setlocale(locale.LC_CTYPE)
-    try:
-        locale.setlocale(locale.LC_CTYPE, 'C')
-        if locale.getencoding().lower() == 'utf-8':
-            pytest.skip('UTF-8 mode overrides the C locale encoding')
-        assert scan._load_wordlist() == ['/caf\u00e9']
-    finally:
-        locale.setlocale(locale.LC_CTYPE, original)
+    _force_default_open_encoding(monkeypatch, 'ascii')
+
+    assert scan._load_wordlist() == ['/caf\u00e9']
+
+
+def test_wordlist_falls_back_to_legacy_locale_encoding(tmp_path, monkeypatch) -> None:
+    wordlist = tmp_path / 'api_endpoints.txt'
+    wordlist.write_bytes(b'/caf\xe9\n')
+    scan = api_endpoints.SearchApiEndpoints('example.com', wordlist=str(wordlist), exact_paths=True)
+    _force_default_open_encoding(monkeypatch, 'ascii')
+    monkeypatch.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: 'cp1252')
+
+    assert scan._load_wordlist() == ['/caf\u00e9']
