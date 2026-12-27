@@ -116,6 +116,22 @@ def test_parse_hostnames_keeps_the_parent_of_wildcard_certificate_names() -> Non
     assert malformed is False
 
 
+def test_parse_hostnames_does_not_strip_wildcards_from_ids_and_dns_values() -> None:
+    data = [
+        {
+            'id': '*.id.example.com',
+            'attributes': {
+                'last_dns_records': [{'value': '*.dns.example.com'}, {'value': 'www.example.com'}],
+                'last_https_certificate': {'extensions': {'subject_alternative_name': ['*.cert.example.com']}},
+            },
+        }
+    ]
+
+    hostnames, malformed = virustotal.SearchVirustotal.parse_hostnames(data, 'example.com')
+    assert hostnames == {'cert.example.com', 'www.example.com'}
+    assert malformed is False
+
+
 @pytest.mark.parametrize('key', [None, '', '  '])
 def test_missing_or_blank_key_fails_closed(monkeypatch: pytest.MonkeyPatch, key: str | None) -> None:
     monkeypatch.setattr(virustotal.Core, 'virustotal_key', staticmethod(lambda: key))

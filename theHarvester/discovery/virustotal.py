@@ -87,7 +87,7 @@ class SearchVirustotal:
             if not isinstance(value, str):
                 malformed = True
                 return
-            if hostname := normalize_scoped_hostname(value.replace('"', '').strip().removeprefix('*.'), word):
+            if hostname := normalize_scoped_hostname(value.replace('"', ''), word):
                 hostnames.add(hostname)
 
         for item in data:
@@ -119,7 +119,7 @@ class SearchVirustotal:
                 malformed = True
                 continue
             for name in names:
-                add(name)
+                add(name.strip().removeprefix('*.') if isinstance(name, str) else name)
         return hostnames, malformed
 
     async def process(self, proxy: bool = False) -> SourceExecutionReport | None:
