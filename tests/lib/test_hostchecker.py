@@ -311,7 +311,7 @@ async def test_dns_force_preserves_legacy_result_and_typed_records(monkeypatch: 
     result = await dns_force.run()
 
     assert result == (['www.example.com:192.0.2.10'], ['www.example.com'], ['192.0.2.10'])
-    assert dns_force.records is records
+    assert dns_force.records == records
     assert dns_force.query_error_count == 2
     assert dns_force.query_error_types == {'TimeoutError'}
 
@@ -352,9 +352,42 @@ async def test_dns_force_admits_every_candidate_without_source_validation_limits
 
     assert len(dns_force.list) > 1_000
     assert await dns_force.run() == ([], [], [])
-    assert admitted == dns_force.list
+    assert admitted[: len(dns_force.list)] == dns_force.list
+    assert len(admitted) == len(dns_force.list) + 3  # wildcard control names
+    assert all(host.startswith('th-') for host in admitted[len(dns_force.list) :])
     assert dns_force.completed_count == len(dns_force.list)
     assert dns_force.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_dns_force_drops_wildcard_indistinguishable_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
+    wildcard = hostchecker.HostDnsRecords(ipv4=('192.0.2.1',))
+    distinct = hostchecker.HostDnsRecords(ipv4=('192.0.2.99',))
+
+    class FakeChecker:
+        query_error_count = 0
+        query_error_types: ClassVar[set[str]] = set()
+        stop_reason = None
+
+        def __init__(self, hosts: list[str], nameservers: list[str], **_kwargs: object) -> None:
+            self.hosts = hosts
+            self.completed_count = len(hosts)
+            self.records = {host: (distinct if host == 'real.example.com' else wildcard) for host in hosts}
+
+        async def check(self) -> tuple[list[str], list[str], list[str]]:
+            resolved = [f'{host}:{self.records[host].ipv4[0]}' for host in self.hosts]
+            return resolved, list(self.hosts), ['192.0.2.1', '192.0.2.99']
+
+    monkeypatch.setattr(dnssearch.hostchecker, 'Checker', FakeChecker)
+    dns_force = dnssearch.DnsForce('example.com', ['192.0.2.53'])
+    dns_force.list = ['www.example.com', 'mail.example.com', 'real.example.com']
+
+    resolved, hosts, ips = await dns_force.run()
+
+    assert hosts == ['real.example.com']
+    assert resolved == ['real.example.com:192.0.2.99']
+    assert ips == ['192.0.2.99']
+    assert list(dns_force.records) == ['real.example.com']
 
 
 def test_dns_force_preserves_selected_www_target() -> None:
@@ -810,3 +843,39 @@ async def test_check_sorts_multi_answer_ip_addresses_numerically(monkeypatch: py
         '2001:db8::2',
         '2001:db8::10',
     ]
+
+
+@pytest.mark.asyncio
+async def test_dns_force_ips_exclude_control_only_answers(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeChecker:
+        query_error_count = 0
+        query_error_types: ClassVar[set[str]] = set()
+        stop_reason = None
+
+        def __init__(self, hosts: list[str], nameservers: list[str], **_kwargs: object) -> None:
+            self.hosts = hosts
+            self.completed_count = len(hosts)
+            # Only one control resolves (no wildcard consensus), to an IP no
+            # candidate has: it must not leak into the saved DNS result.
+            self.records = {
+                'real.example.com': hostchecker.HostDnsRecords(ipv4=('192.0.2.99',)),
+                hosts[-1]: hostchecker.HostDnsRecords(ipv4=('192.0.2.1',)),
+            }
+
+        async def check(self) -> tuple[list[str], list[str], list[str]]:
+            return (
+                ['real.example.com:192.0.2.99', f'{self.hosts[-1]}:192.0.2.1'],
+                ['real.example.com', self.hosts[-1]],
+                ['192.0.2.1', '192.0.2.99'],
+            )
+
+    monkeypatch.setattr(dnssearch.hostchecker, 'Checker', FakeChecker)
+    dns_force = dnssearch.DnsForce('example.com', ['192.0.2.53'])
+    dns_force.list = ['real.example.com']
+
+    resolved, hosts, ips = await dns_force.run()
+
+    assert hosts == ['real.example.com']
+    assert resolved == ['real.example.com:192.0.2.99']
+    assert ips == ['192.0.2.99']
+    assert list(dns_force.records) == ['real.example.com']

@@ -175,6 +175,8 @@ async def test_api_endpoint_scan_bounds_active_and_pending_work_and_preserves_or
             else:
                 first_release.set()
             await asyncio.sleep(0)
+            if url not in {f'https://example.com{path}' for path in paths}:
+                raise AssertionError(f'exact_paths requested unlisted path: {url}')
             return FetcherResponse(body='{}', status=200, headers={'content-type': 'application/json'})
         finally:
             active -= 1
@@ -186,7 +188,7 @@ async def test_api_endpoint_scan_bounds_active_and_pending_work_and_preserves_or
 
     expected_urls = [f'https://example.com{path}' for path in paths]
     assert [result['url'] for result in search.get_detailed_results()] == expected_urls
-    assert search.request_count == len(paths) + 1
+    assert search.request_count == len(paths) + 1  # schema detection only; exact_paths sends no control
     assert peak_active == 3
     assert peak_pending <= 3
     assert not any(task.get_name().startswith('api-endpoint-worker-') for task in asyncio.all_tasks())
@@ -1265,3 +1267,106 @@ def test_wordlist_encoding(tmp_path, monkeypatch, payload, default_encoding, sys
     monkeypatch.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: default_encoding)
 
     assert scan._load_wordlist() == [expected]
+
+@pytest.mark.asyncio
+async def test_api_endpoint_scan_drops_catch_all_responses(monkeypatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com')
+    paths = [f'/api/{index}' for index in range(20)]
+    monkeypatch.setattr(search, '_load_wordlist', lambda: paths)
+
+    async def detect_schema(_path: str = '') -> str:
+        return 'https'
+
+    async def fetch(session=None, url: str = '', **_kwargs) -> FetcherResponse:
+        if url.endswith('/api/0'):
+            return FetcherResponse(body='{"real": true}', status=200, headers={'content-type': 'application/json'})
+        return FetcherResponse(body='<html>app</html>', status=200, headers={'content-type': 'text/html'})
+
+    monkeypatch.setattr(search, '_detect_schema', detect_schema)
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+
+    await search.do_search()
+
+    assert list(search.get_found_endpoints()) == ['https://example.com/api/0']
+    assert search.wildcard_control_matched is True
+
+
+@pytest.mark.asyncio
+async def test_exact_paths_never_requests_control_path(monkeypatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com', exact_paths=True)
+    paths = [f'/api/{index}' for index in range(20)]
+    monkeypatch.setattr(search, '_load_wordlist', lambda: paths)
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(session=None, url: str = '', **_kwargs) -> FetcherResponse:
+        if url not in {f'https://example.com{path}' for path in paths}:
+            raise AssertionError(f'exact_paths requested unlisted path: {url}')
+        return FetcherResponse(body='<html>app</html>', status=200, headers={'content-type': 'text/html'})
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+    await search.do_search()
+
+    assert len(search.get_found_endpoints()) == 20
+    assert search.wildcard_control_matched is False
+    assert search.stop_reason is None
+
+
+@pytest.mark.asyncio
+async def test_rate_limited_scan_sends_no_control_request(monkeypatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com')
+    paths = [f'/api/{index}' for index in range(20)]
+    monkeypatch.setattr(search, '_load_wordlist', lambda: paths)
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+    requested: list[str] = []
+
+    async def fetch(session=None, url: str = '', **_kwargs) -> FetcherResponse:
+        requested.append(url)
+        if '/th-' in url:
+            raise AssertionError('control request sent after rate limiting')
+        if url.endswith('/api/0'):
+            return FetcherResponse(body='slow down', status=429, headers={})
+        return FetcherResponse(body='<html>app</html>', status=200, headers={'content-type': 'text/html'})
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+    await search.do_search()
+
+    assert not any('/th-' in url for url in requested)
+    assert search.stop_reason == 'rate-limited'
+
+
+@pytest.mark.asyncio
+async def test_control_timeout_preserves_results_as_incomplete(monkeypatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com')
+    paths = [f'/api/{index}' for index in range(20)]
+    monkeypatch.setattr(search, '_load_wordlist', lambda: paths)
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(session=None, url: str = '', **_kwargs) -> FetcherResponse:
+        if '/th-' in url:
+            raise TimeoutError('overall deadline')
+        return FetcherResponse(body='<html>app</html>', status=200, headers={'content-type': 'text/html'})
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+    await search.do_search()
+
+    assert search.stop_reason == 'runtime-limit'
+    assert len(search.get_found_endpoints()) >= 20  # earlier results preserved
+
+
+@pytest.mark.asyncio
+async def test_saved_groups_exclude_dropped_catch_all_entries(monkeypatch) -> None:
+    search = api_endpoints.SearchApiEndpoints('example.com')
+    paths = [f'/api/{index}' for index in range(20)]
+    monkeypatch.setattr(search, '_load_wordlist', lambda: paths)
+    monkeypatch.setattr(search, '_detect_schema', lambda _path='': asyncio.sleep(0, result='https'))
+
+    async def fetch(session=None, url: str = '', **_kwargs) -> FetcherResponse:
+        if url.endswith('/api/0'):
+            return FetcherResponse(body='{"real": true}', status=200, headers={'content-type': 'application/json'})
+        return FetcherResponse(body='<html>app</html>', status=200, headers={'content-type': 'text/html'})
+
+    monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
+    await search.do_search()
+
+    assert list(search.get_found_endpoints()) == ['https://example.com/api/0']
+    assert list(search.get_interesting_endpoints()) == ['https://example.com/api/0']

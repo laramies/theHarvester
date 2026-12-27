@@ -1290,6 +1290,14 @@ async def run_api_scan(
             api_scan_status = 'partial' if any(api_action_groups.values()) else 'failed'
             api_error_type = api_scan_error
             api_stop_reason = 'scan-error'
+        elif scanner_stop_reason == 'wildcard-response':
+            # Discarded catch-all guesses must stay visible in the saved
+            # action record instead of reporting plain success.
+            api_scan_status = 'partial' if any(api_action_groups.values()) else 'failed'
+            api_stop_reason = scanner_stop_reason
+        elif scanner_stop_reason == 'rate-limited':
+            api_scan_status = 'rate-limited'
+            api_stop_reason = scanner_stop_reason
         elif scanner_stop_reason in {'request-limit', 'runtime-limit'}:
             api_scan_status = 'partial' if any(api_action_groups.values()) else 'failed'
             api_error_type = next(iter(sorted(api_scanner.request_error_types)), None)

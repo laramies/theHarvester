@@ -5,10 +5,12 @@ import logging
 import math
 import re
 import sys
+from collections import Counter
 from dataclasses import dataclass
 from ipaddress import IPv4Network
 from itertools import chain, islice
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 from aiodns import DNSResolver
 
@@ -43,16 +45,35 @@ class DnsForce:
 
     async def run(self):
         logger.info(f'Starting DNS brute forcing with {len(self.list)} words')
+        # Random control names detect wildcard DNS: a name nobody created
+        # should not resolve. Candidates whose records are identical to the
+        # controls' are wildcard-indistinguishable, not found hosts.
+        controls = [f'th-{uuid4().hex}.{self.domain}' for _ in range(3)]
         checker = hostchecker.Checker(
-            self.list,
+            [*self.list, *controls],
             nameservers=self.dnsserver,
             concurrency=50,
             request_limit=None,
             runtime_seconds=None,
         )
         resolved_pair, hosts, ips = await checker.check()
-        self.records = checker.records
-        self.completed_count = getattr(checker, 'completed_count', len(self.list))
+        self.records = {host: records for host, records in checker.records.items() if host not in controls}
+        control_signatures = Counter(checker.records[control] for control in controls if control in checker.records)
+        wildcard_signatures = {signature for signature, count in control_signatures.items() if count >= 2}
+        if wildcard_signatures:
+            hosts = [host for host in hosts if host not in controls and self.records.get(host) not in wildcard_signatures]
+            self.records = {host: records for host, records in self.records.items() if host in hosts}
+            resolved_pair = [pair for pair in resolved_pair if pair.split(':', 1)[0] in hosts]
+            logger.info('Wildcard DNS detected; dropped candidates indistinguishable from control names')
+        else:
+            hosts = [host for host in hosts if host not in controls]
+            resolved_pair = [pair for pair in resolved_pair if pair.split(':', 1)[0] not in controls]
+            self.records = {host: records for host, records in self.records.items() if host in hosts}
+        # IPs must come only from kept candidate records, never from
+        # control-only validation answers.
+        ips = sorted({address for records in self.records.values() for address in records.addresses})
+        completed = getattr(checker, 'completed_count', len(self.list) + len(controls))
+        self.completed_count = min(len(self.list), max(0, completed - len(controls)))
         self.stop_reason = getattr(checker, 'stop_reason', None)
         self.query_error_count = getattr(checker, 'query_error_count', 0)
         self.query_error_types = set(getattr(checker, 'query_error_types', set()))

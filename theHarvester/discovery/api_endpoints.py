@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import urljoin, urlparse
+from uuid import uuid4
 
 import aiohttp
 
@@ -147,6 +148,7 @@ class SearchApiEndpoints:
         self.runtime_seconds = runtime_seconds
         self.response_body_limit = response_body_limit
         self.stop_reason: str | None = None
+        self.wildcard_control_matched = False
 
         default_wordlist = DATA_DIR / 'wordlists' / 'api_endpoints.txt'
         self.wordlist = wordlist or str(default_wordlist)
@@ -418,6 +420,7 @@ class SearchApiEndpoints:
         self.request_error_types.clear()
         self.request_count = 0
         self.stop_reason = None
+        self.wildcard_control_matched = False
         connector: aiohttp.BaseConnector | None = None
         session: aiohttp.ClientSession | None = None
         cancellation: asyncio.CancelledError | None = None
@@ -477,6 +480,60 @@ class SearchApiEndpoints:
             task_errors = tuple(
                 task_error for task in workers if not task.cancelled() and (task_error := task.exception()) is not None
             )
+            # When nearly every guessed path is "found", the site may be
+            # answering everything (e.g. a single-page app returning 200
+            # for any path). Ask for a random control path nobody has and
+            # drop guesses indistinguishable from its response.
+            if (
+                worker_error is None
+                and not self.exact_paths
+                and self.stop_reason != 'rate-limited'
+                and not self.rate_limits
+                and len(urls) >= 10
+                and len(self.found_endpoints) >= 0.9 * len(urls)
+                and self._claim_request()
+            ):
+                control_url = f'{schema}://{self.word}/th-{uuid4().hex}'
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        control_response, _ = await self._fetch_response(control_url, 'GET', self._get_headers())
+                except TimeoutError:
+                    # Overall deadline hit during validation: keep earlier
+                    # results but report the scan as incomplete.
+                    control_response = None
+                    self.stop_reason = self.stop_reason or 'runtime-limit'
+                except (ResponseStreamError, aiohttp.ClientError, OSError) as error:
+                    control_response = None
+                    self.request_error_count += 1
+                    self.request_error_types.add(type(error).__name__)
+                    self.stop_reason = self.stop_reason or 'request-errors'
+                if control_response is not None and control_response.status not in _MISSING_ENDPOINT_STATUSES:
+                    control_body = control_response.body or ''
+                    control_signature = (
+                        control_response.status,
+                        next(
+                            (value for name, value in control_response.headers.items() if name.casefold() == 'content-type'),
+                            '',
+                        ),
+                        len(control_body.encode() if isinstance(control_body, str) else control_body),
+                        (control_body if isinstance(control_body, str) else control_body.decode('utf-8', 'ignore'))[:200],
+                    )
+                    indistinguishable = [
+                        url
+                        for url, result in self.found_endpoints.items()
+                        if (result.status_code, result.content_type, result.content_length, result.content_preview)
+                        == control_signature
+                    ]
+                    if indistinguishable:
+                        self.wildcard_control_matched = True
+                        for url in indistinguishable:
+                            self.found_endpoints.pop(url, None)
+                        self.logger.warning(
+                            f'Control path answered like {len(indistinguishable)} guessed paths; '
+                            'dropped them as indistinguishable from a catch-all response'
+                        )
+                        if not self.found_endpoints and self.stop_reason is None:
+                            self.stop_reason = 'wildcard-response'
             self._order_results(urls)
             if isinstance(worker_error, asyncio.CancelledError):
                 raise worker_error
@@ -535,7 +592,11 @@ class SearchApiEndpoints:
         self.results = list(self.found_endpoints.values())
         for collection_name in ('interesting_endpoints', 'auth_required', 'rate_limits', 'tech_stack', 'schema_detected'):
             collection = getattr(self, collection_name)
-            setattr(self, collection_name, {url: collection[url] for url in urls if url in collection})
+            setattr(
+                self,
+                collection_name,
+                {url: collection[url] for url in urls if url in collection and url in self.found_endpoints},
+            )
 
     def _claim_request(self) -> bool:
         if self.request_limit is not None and self.request_count >= self.request_limit:
