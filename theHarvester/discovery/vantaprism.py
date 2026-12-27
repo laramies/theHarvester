@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urlsplit
+from urllib.parse import urlsplit, urlunsplit
 
 from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, ProxyUnavailableError, ResponseStreamError
@@ -19,8 +19,11 @@ class SearchVantaPrism:
     """List the subdomains and login URLs of a domain that VantaPrism found in infostealer logs.
 
     The provider answers for the registrable domain, so results are filtered to the exact target.
-    Subdomains come back in full. URLs are the most used ones only, at most 20 for employees and
-    20 for users, so a full list is reported as partial coverage.
+    Subdomains come back in full. URLs are the most used ones only, so a list that reaches the
+    provider's cap is reported as partial coverage.
+
+    Only hostnames and URLs are kept. A URL is reduced to its scheme, host, port and path: user info,
+    query string and fragment are removed before it is stored. Other response fields are discarded.
     """
 
     API_URL = 'https://api.vantaprism.io/v1/osint'
@@ -96,7 +99,7 @@ class SearchVantaPrism:
         return malformed
 
     def _add_urls(self, entries: list[Any]) -> bool:
-        """Keep the URLs whose host is in scope and report whether any entry was malformed."""
+        """Keep the in-scope web URLs, reduced to scheme, host, port and path, and report any malformed entry."""
         malformed = False
         for entry in entries:
             url = entry.get('url') if isinstance(entry, dict) else None
@@ -104,12 +107,16 @@ class SearchVantaPrism:
                 malformed = True
                 continue
             try:
-                hostname = urlsplit(url).hostname
+                parsed = urlsplit(url)
+                port = parsed.port
             except ValueError:
                 malformed = True
                 continue
-            if normalize_scoped_hostname(hostname, self.word):
-                self.urls.add(url)
+            hostname = normalize_scoped_hostname(parsed.hostname, self.word)
+            if parsed.scheme not in {'http', 'https'} or hostname is None:
+                continue
+            netloc = hostname if port is None else f'{hostname}:{port}'
+            self.urls.add(urlunsplit((parsed.scheme, netloc, parsed.path, '', '')))
         return malformed
 
     async def get_hostnames(self) -> set[str]:

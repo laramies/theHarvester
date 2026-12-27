@@ -2,19 +2,26 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import sqlite3
+import sys
 from typing import TYPE_CHECKING, Any
 
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from theHarvester import __main__ as theharvester_main
 from theHarvester.discovery import vantaprism
 from theHarvester.lib.core import ProxyUnavailableError
+from theHarvester.lib.database import ResultStore
+from theHarvester.lib.source_catalog import resolve_sources
 from theHarvester.lib.source_execution import SourceExecutionReport
 from theHarvester.lib.source_runner import SourceRequest, run_source
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator
+    from pathlib import Path
 
     from aiohttp import ClientSession
 
@@ -102,6 +109,64 @@ async def test_collects_scoped_hostnames_and_urls_over_one_session(api: Loopback
     assert api.requests == [('domain', 'example.com'), ('domain/urls', 'example.com')]
     assert len(sessions) == 1
     assert sessions[0].closed is True
+
+
+@pytest.mark.parametrize(
+    ('url', 'saved'),
+    [
+        ('https://www.example.com/reset?code=synthetic', {'https://www.example.com/reset'}),
+        ('https://www.example.com/app#session=synthetic', {'https://www.example.com/app'}),
+        ('https://user:synthetic@www.example.com/login', {'https://www.example.com/login'}),
+        ('HTTPS://WWW.Example.com:8443/Login', {'https://www.example.com:8443/Login'}),
+        ('android://synthetic@www.example.com/', set()),
+    ],
+)
+async def test_urls_are_reduced_before_they_are_kept(api: LoopbackAPI, url: str, saved: set[str]) -> None:
+    api.urls = urls_body(employee=[url], user=[url])
+    search = vantaprism.SearchVantaPrism('example.com')
+
+    assert await search.process() is None
+    assert await search.get_urls() == saved
+
+
+async def test_reports_and_database_hold_only_hostnames_and_reduced_urls(
+    api: LoopbackAPI, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Run the CLI on synthetic answers. Everything that must not be saved contains ``discard``."""
+    api.domain['data'] |= {
+        'totals': {'machines': 3, 'discard-total': 9},
+        'third_party_domains': [{'domain': 'discard.example.net', 'machines': 1}],
+        'stealer_families': [{'value': 'discard-family', 'machines': 1}],
+    }
+    api.urls = urls_body(
+        employee=['https://discard-user:discard-password@vpn.example.com/login?token=discard-token#discard-fragment'],
+        user=['https://www.example.com/reset?code=discard-1', 'https://www.example.com/reset?code=discard-2'],
+    )
+    database = tmp_path / 'stash.sqlite'
+    output = tmp_path / 'report'
+    monkeypatch.setattr(theharvester_main, 'ResultStore', lambda: ResultStore(database))
+    monkeypatch.setattr(sys, 'argv', ['theHarvester', '-d', 'example.com', '-b', 'vantaprism', '-f', str(output)])
+
+    with pytest.raises(SystemExit) as exit_info:
+        await theharvester_main.start()
+
+    assert exit_info.value.code == 0
+    urls = ['https://vpn.example.com/login', 'https://www.example.com/reset']
+    reports = {suffix: output.with_suffix(suffix).read_text(encoding='utf-8') for suffix in ('.jsonl', '.json', '.xml')}
+    findings = [json.loads(line) for line in reports['.jsonl'].splitlines()[1:]]
+    assert sorted((item['type'], item['value']) for item in findings) == [
+        ('hostname', 'www.example.com'),
+        *(('url', url) for url in urls),
+    ]
+    assert json.loads(reports['.json'])['urls'] == urls
+    with contextlib.closing(sqlite3.connect(database)) as connection:
+        stored = '\n'.join(connection.iterdump())
+    assert all(url in stored for url in urls)
+    assert all('discard' not in saved for saved in (*reports.values(), stored))
+
+
+def test_source_is_part_of_all() -> None:
+    assert 'vantaprism' in resolve_sources('all')
 
 
 async def test_answer_for_the_registrable_domain_is_narrowed_to_the_target(api: LoopbackAPI) -> None:
