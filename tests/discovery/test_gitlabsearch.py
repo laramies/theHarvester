@@ -323,3 +323,27 @@ async def test_gitlab_urls_reach_completed_jsonl(
 
 
 pytestmark = pytest.mark.provider_contract('gitlab')
+
+
+@pytest.mark.asyncio
+async def test_readme_escapes_do_not_join_the_following_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    project = {'id': 1, 'default_branch': 'main', 'web_url': 'https://gitlab.com/group/project'}
+    readme = (
+        '![site](https://badges.example.net/website?url=https%3A%2F%2Fwww.example.test)\n'
+        'printf "Help:\\nsupport@example.test\\n\\tdocs.example.test"\n'
+    )
+
+    async def fake_fetch_all(urls: list[str], **_kwargs: Any) -> list[FetcherResponse | str]:
+        url = urls[0]
+        if '/repository/files/README.md/raw' in url:
+            return [readme]
+        records = [project] if '/projects?search=example.test&' in url else []
+        return [FetcherResponse(json.dumps(records), 200, {})]
+
+    monkeypatch.setattr(gitlabsearch.AsyncFetcher, 'fetch_all', fake_fetch_all)
+    search = gitlabsearch.SearchGitlab('example.test')
+
+    await search.process()
+
+    assert await search.get_hostnames() == {'docs.example.test', 'example.test', 'www.example.test'}
+    assert await search.get_emails() == {'support@example.test'}

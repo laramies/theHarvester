@@ -47,6 +47,42 @@ class TestMyParser(object):
         assert await parse.emails() == {'john@example.com'}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        'escape',
+        ['\\n', '\\r\\n', '\\t', '\\u0022', '\\u003c', '\\x3c', '%0A', '%20', '%22', '%3c', '%3d', '%252F', '%25252F'],
+    )
+    async def test_escapes_do_not_join_the_following_name(self, escape: str) -> None:
+        text = f'Help:{escape}support@example.com {escape}docs.example.com'
+
+        assert await myparser.Parser(text, 'example.com').emails() == {'support@example.com'}
+        assert await myparser.Parser(text, 'example.com').hostnames() == ['docs.example.com', 'example.com']
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('text', 'expected'),
+        [
+            ('jane%40example.com', 'jane@example.com'),
+            ('jane%2Bnews%40example%2Ecom', 'jane+news@example.com'),
+            ('jane%2540example.com', 'jane@example.com'),
+        ],
+    )
+    async def test_percent_encoded_name_characters_are_decoded(self, text: str, expected: str) -> None:
+        assert await myparser.Parser(text, 'example.com').emails() == {expected}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ('text', 'expected'),
+        [
+            ('C:\\new.example.com', 'new.example.com'),
+            ('physicalPath="D:\\sites\\test.example.com"', 'test.example.com'),
+            ('C:\\\\sites\\\\news.example.com', 'news.example.com'),
+            ('\\\\nas.example.com\\share', 'nas.example.com'),
+        ],
+    )
+    async def test_windows_paths_keep_the_first_letter_of_a_name(self, text: str, expected: str) -> None:
+        assert await myparser.Parser(text, 'example.com').hostnames() == [expected]
+
+    @pytest.mark.asyncio
     async def test_empty_target_fails_closed(self) -> None:
         parse = myparser.Parser('admin@example.com api.example.com', '')
 

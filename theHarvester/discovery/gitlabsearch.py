@@ -7,6 +7,7 @@ from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse
 from theHarvester.lib.hostnames import normalize_scoped_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
+from theHarvester.parsers.myparser import split_escapes
 
 logger = logging.getLogger(__name__)
 
@@ -51,7 +52,7 @@ class SearchGitlab:
         if not text:
             return domains
 
-        for candidate in re.findall(r'[a-zA-Z0-9.-]+', text):
+        for candidate in re.findall(r'[a-zA-Z0-9.-]+', split_escapes(text)):
             if domain := normalize_scoped_hostname(candidate.strip('.'), self.word):
                 domains.add(domain)
 
@@ -63,7 +64,7 @@ class SearchGitlab:
         if not text:
             return emails
 
-        for candidate in re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+', text):
+        for candidate in re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+', split_escapes(text)):
             local_part, domain = candidate.lower().split('@', maxsplit=1)
             if normalized_domain := normalize_scoped_hostname(domain, self.word):
                 emails.add(f'{local_part}@{normalized_domain}')
