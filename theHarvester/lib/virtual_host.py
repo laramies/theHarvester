@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import secrets
+import ssl
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Self, cast
 from urllib.parse import urlsplit
@@ -581,7 +582,7 @@ async def _probe(
                     if not chunk:
                         break
                     body.extend(chunk)
-            except (TimeoutError, aiohttp.ClientError) as error:
+            except (TimeoutError, aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as error:
                 return ProbeObservation(
                     hostname=probe_hostname,
                     http_host=http_host,
@@ -613,9 +614,13 @@ async def _probe(
             tls_verified=_tls_verified(parsed.scheme, request.insecure),
             error_type=type(error).__name__,
         )
-    except aiohttp.ClientError as error:
+    except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as error:
         phase: ProbePhase = (
-            'tls' if 'ssl' in type(error).__name__.lower() or 'certificate' in type(error).__name__.lower() else 'connect'
+            'tls'
+            if isinstance(error, ssl.SSLError)
+            or 'ssl' in type(error).__name__.lower()
+            or 'certificate' in type(error).__name__.lower()
+            else 'connect'
         )
         return ProbeObservation(
             hostname=probe_hostname,
