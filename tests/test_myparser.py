@@ -93,6 +93,28 @@ class TestMyParser(object):
         assert await myparser.Parser(text, 'example.com').hostnames() == [expected]
 
     @pytest.mark.asyncio
+    async def test_literal_backslash_does_not_shorten_a_name(self) -> None:
+        path = 'inetpub\\sites\\news.example.com \\\\nas.example.com\\test.example.com'
+
+        assert await myparser.Parser(path, 'example.com').hostnames() == [
+            'nas.example.com',
+            'news.example.com',
+            'test.example.com',
+        ]
+        assert await myparser.Parser('CORP\\nancy@example.com', 'example.com').emails() == {'nancy@example.com'}
+
+    @pytest.mark.asyncio
+    async def test_line_breaks_between_names_are_escapes(self) -> None:
+        text = '"www.example.com\\nmail.example.com\\tdocs.example.com" "Thanks\\r\\nnews.example.com"'
+
+        assert await myparser.Parser(text, 'example.com').hostnames() == [
+            'docs.example.com',
+            'mail.example.com',
+            'news.example.com',
+            'www.example.com',
+        ]
+
+    @pytest.mark.asyncio
     async def test_empty_target_fails_closed(self) -> None:
         parse = myparser.Parser('admin@example.com api.example.com', '')
 

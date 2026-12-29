@@ -6,9 +6,12 @@ from theHarvester.lib.hostnames import normalize_scoped_hostname
 _NAME_ESCAPE = r'%(?:25)*(?:2[BDEbde]|3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff])'
 _LITERAL_ESCAPE = rf"{_NAME_ESCAPE}(?=(?:[A-Za-z0-9.\-_+#~!$&']|{_NAME_ESCAPE}){{0,64}}@)"
 
-# A drive path is matched first, so the \n in C:\sites\news.example.com is not read as a line break.
+# Paths and accounts are matched first, so \n is not a line break in D:\sites\news.example.com or CORP\nancy@example.com.
+# A plain word before a single \n is read that way. After a full name, as in www.example.com\nmail.example.com, it is a break.
+_WINDOWS_PATH = r"""(?:\b[A-Za-z]:|(?<![\w\\])\\\\[\w.-]+)(?:\\[^\\\s%"'<>|]*)+"""
+_WORD_BEFORE_SEPARATOR = r'(?<![\w.-])[\w-]++\\(?=[nrt](?!\\[nrt]))'
 _ESCAPE = re.compile(
-    rf"""(?P<keep>\b[A-Za-z]:(?:\\[^\\\s%"'<>|]*)+|{_LITERAL_ESCAPE})"""
+    rf'(?P<keep>{_WINDOWS_PATH}|{_WORD_BEFORE_SEPARATOR}|{_LITERAL_ESCAPE})'
     r'|\\\\|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|\\[nrt]'
     r'|%(?:25)*(?P<percent>[0-9A-Fa-f]{2})'
 )

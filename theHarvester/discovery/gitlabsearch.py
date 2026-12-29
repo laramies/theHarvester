@@ -59,12 +59,13 @@ class SearchGitlab:
         return domains
 
     def _extract_emails_from_text(self, text: str) -> set:
-        """Extract email addresses that match the target domain."""
-        emails: set[str] = set()
-        if not text:
-            return emails
+        """Extract email addresses that match the target domain from free text."""
+        return self._match_emails(split_escapes(text)) if text else set()
 
-        for candidate in re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+', split_escapes(text)):
+    def _match_emails(self, text: str) -> set:
+        """Match email addresses as written, without reading escapes."""
+        emails: set[str] = set()
+        for candidate in re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+', text):
             local_part, domain = candidate.lower().split('@', maxsplit=1)
             if normalized_domain := normalize_scoped_hostname(domain, self.word):
                 emails.add(f'{local_part}@{normalized_domain}')
@@ -214,7 +215,7 @@ class SearchGitlab:
                     self.totalhosts.update(user_hosts)
                     user_emails: set[str] = set()
                     if public_email:
-                        user_emails = self._extract_emails_from_text(public_email)
+                        user_emails = self._match_emails(public_email)
                         self.totalemails.update(user_emails)
 
                     user_is_relevant = bool(user_hosts or user_emails)

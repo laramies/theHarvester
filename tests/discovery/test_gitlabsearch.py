@@ -354,3 +354,26 @@ def test_literal_percent_in_an_address_is_kept() -> None:
 
     assert search._extract_emails_from_text('Contact sales%41@example.test') == {'sales%41@example.test'}
     assert search._extract_emails_from_text('Contact sales%41%40example.test') == {'salesa@example.test'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('address', ['sales%20team@example.test', 'sales%41%22@example.test'])
+async def test_public_email_is_kept_as_written(monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+    user = {'name': 'Sales', 'username': 'sales', 'web_url': 'https://gitlab.com/sales', 'public_email': address}
+
+    async def fake_fetch_all(urls: list[str], **_kwargs: Any) -> list[FetcherResponse]:
+        return [FetcherResponse(json.dumps([user] if '/users?' in urls[0] else []), 200, {})]
+
+    monkeypatch.setattr(gitlabsearch.AsyncFetcher, 'fetch_all', fake_fetch_all)
+    search = gitlabsearch.SearchGitlab('example.test')
+
+    await search.process()
+
+    assert await search.get_emails() == {address}
+
+
+def test_literal_backslash_does_not_shorten_a_name() -> None:
+    search = gitlabsearch.SearchGitlab('example.test')
+
+    assert search._extract_domains_from_text('sites\\news.example.test') == {'news.example.test'}
+    assert search._extract_emails_from_text('CORP\\nancy@example.test') == {'nancy@example.test'}
