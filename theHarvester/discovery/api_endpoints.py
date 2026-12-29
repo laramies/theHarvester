@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import locale
 import logging
 import math
 import random
@@ -583,17 +582,15 @@ class SearchApiEndpoints:
     def _load_wordlist(self) -> list[str]:
         """Load and filter endpoint paths from the wordlist.
 
-        UTF-8 is preferred. Files saved in the platform's legacy locale
-        encoding (for example cp1252 on Windows) remain readable through the
-        fallback path, matching the previous default-encoding behavior.
+        Decode the whole file as UTF-8 first. Use the system locale only
+        if UTF-8 decoding fails, even when Python runs in UTF-8 mode.
         """
         try:
             try:
                 with open(self.wordlist, encoding='utf-8') as f:
                     raw_lines = f.readlines()
             except UnicodeDecodeError:
-                encoding = locale.getpreferredencoding(False)
-                with open(self.wordlist, encoding=encoding) as f:
+                with open(self.wordlist, encoding='locale') as f:
                     raw_lines = f.readlines()
 
             lines = [line.strip() for line in raw_lines if line.strip() and not line.strip().startswith('#')]
