@@ -82,6 +82,7 @@ SOURCE_PROVIDER_LINKS = {
     'thc': 'https://ip.thc.org/',
     'tomba': 'https://tomba.io/',
     'urlscan': 'https://urlscan.io/',
+    'vantaprism': 'https://docs.vantaprism.io/free-osint-api/overview',
     'virustotal': 'https://www.virustotal.com/',
     'waybackarchive': 'https://web.archive.org/',
     'whoisfreaks': 'https://whoisfreaks.com/',
@@ -164,7 +165,7 @@ def test_readme_matches_declared_source_contracts() -> None:
 
     assert _source_matrix(readme).count('| Source | Returns | Activity | API key |') == 1
     assert 'Credentials |' not in _source_matrix(readme)
-    assert len(declared) == 69
+    assert len(declared) == 70
     assert len(documented) == len(declared)
     assert documented == declared
     source_links = _documented_source_links(readme)
