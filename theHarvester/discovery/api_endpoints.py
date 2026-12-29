@@ -718,12 +718,13 @@ class SearchApiEndpoints:
     def _load_wordlist(self) -> list[str]:
         """Load and filter endpoint paths from the wordlist.
 
-        Decode the whole file as UTF-8 first. Use the system locale only
-        if UTF-8 decoding fails, even when Python runs in UTF-8 mode.
+        Decode the whole file as UTF-8 first, ignoring a leading byte order
+        mark. Use the system locale only if UTF-8 decoding fails, even when
+        Python runs in UTF-8 mode.
         """
         try:
             try:
-                with open(self.wordlist, encoding='utf-8') as f:
+                with open(self.wordlist, encoding='utf-8-sig') as f:
                     raw_lines = f.readlines()
             except UnicodeDecodeError:
                 with open(self.wordlist, encoding='locale') as f:
