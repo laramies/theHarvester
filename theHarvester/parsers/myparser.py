@@ -2,9 +2,13 @@ import re
 
 from theHarvester.lib.hostnames import normalize_scoped_hostname
 
+# URL encoding turns the @ of an address into %40, so with a plain @ an escaped letter, digit or . - _ + is literal text.
+_NAME_ESCAPE = r'%(?:25)*(?:2[BDEbde]|3[0-9]|[46][1-9A-Fa-f]|[57][0-9Aa]|5[Ff])'
+_LITERAL_ESCAPE = rf"{_NAME_ESCAPE}(?=(?:[A-Za-z0-9.\-_+#~!$&']|{_NAME_ESCAPE}){{0,64}}@)"
+
 # A drive path is matched first, so the \n in C:\sites\news.example.com is not read as a line break.
 _ESCAPE = re.compile(
-    r"""\b[A-Za-z]:(?:\\[^\\\s%"'<>|]*)+"""
+    rf"""(?P<keep>\b[A-Za-z]:(?:\\[^\\\s%"'<>|]*)+|{_LITERAL_ESCAPE})"""
     r'|\\\\|\\u[0-9A-Fa-f]{4}|\\x[0-9A-Fa-f]{2}|\\[nrt]'
     r'|%(?:25)*(?P<percent>[0-9A-Fa-f]{2})'
 )
@@ -12,7 +16,7 @@ _NAME_CHARACTER = re.compile(r'[A-Za-z0-9.@_+-]')
 
 
 def _replace_escape(match: re.Match[str]) -> str:
-    if match[0][0] not in '\\%':
+    if match['keep']:
         return match[0]
     if (percent := match['percent']) and _NAME_CHARACTER.fullmatch(character := chr(int(percent, 16))):
         return character
@@ -56,7 +60,7 @@ class Parser:
 
     async def emails(self):
         await self.generic_clean()
-        candidates = re.findall(r"[a-zA-Z0-9.\-_+#~!$&']+@[a-zA-Z0-9.-]+", self.results)
+        candidates = re.findall(r"(?:[a-zA-Z0-9.\-_+#~!$&']|%[0-9A-Fa-f]{2})+@[a-zA-Z0-9.-]+", self.results)
         emails: set[str] = set()
         for candidate in candidates:
             local_part, domain = candidate.lstrip('.').lower().split('@', maxsplit=1)

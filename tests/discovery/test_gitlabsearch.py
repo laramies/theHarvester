@@ -347,3 +347,10 @@ async def test_readme_escapes_do_not_join_the_following_name(monkeypatch: pytest
 
     assert await search.get_hostnames() == {'docs.example.test', 'example.test', 'www.example.test'}
     assert await search.get_emails() == {'support@example.test'}
+
+
+def test_literal_percent_in_an_address_is_kept() -> None:
+    search = gitlabsearch.SearchGitlab('example.test')
+
+    assert search._extract_emails_from_text('Contact sales%41@example.test') == {'sales%41@example.test'}
+    assert search._extract_emails_from_text('Contact sales%41%40example.test') == {'salesa@example.test'}

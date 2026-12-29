@@ -71,6 +71,16 @@ class TestMyParser(object):
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
+        'address',
+        ['sales%41@example.com', 'sales%2541@example.com', 'sales%41%42@example.com', 'sales%2btag@example.com'],
+    )
+    async def test_literal_percent_in_an_address_is_kept(self, address: str) -> None:
+        text = f'Contact {address}, "Help:\\n{address}" or <{address}>'
+
+        assert await myparser.Parser(text, 'example.com').emails() == {address}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
         ('text', 'expected'),
         [
             ('C:\\new.example.com', 'new.example.com'),
