@@ -1,5 +1,7 @@
 import asyncio
+import builtins
 import json
+import locale
 import ssl
 from pathlib import Path
 from types import SimpleNamespace
@@ -1233,3 +1235,33 @@ def test_default_wordlist_is_the_packaged_api_wordlist() -> None:
 
     assert Path(search.wordlist).is_file()
     assert search._load_wordlist()
+
+
+@pytest.mark.parametrize(
+    ('payload', 'default_encoding', 'system_encoding', 'expected'),
+    [
+        pytest.param(b'/caf\xc3\xa9', 'ascii', 'ascii', '/café', id='utf8-on-ascii'),
+        pytest.param(b'/caf\xe9', 'cp1252', 'cp1252', '/café', id='legacy-default'),
+        pytest.param(b'/caf\xe9', 'utf-8', 'cp1252', '/café', id='legacy-with-python-utf8-mode'),
+        pytest.param(b'/\xc3\xa9', 'gbk', 'gbk', '/é', id='utf8-wins-over-valid-gbk'),
+        pytest.param('/茅'.encode(), 'gbk', 'gbk', '/茅', id='resaved-as-utf8'),
+    ],
+)
+def test_wordlist_encoding(tmp_path, monkeypatch, payload, default_encoding, system_encoding, expected) -> None:
+    wordlist = tmp_path / 'api_endpoints.txt'
+    wordlist.write_bytes(payload + b'\n')
+    scan = api_endpoints.SearchApiEndpoints('example.test', wordlist=str(wordlist), exact_paths=True)
+    real_open = builtins.open
+
+    def open_wordlist(file, mode='r', *args, **kwargs):
+        if file == str(wordlist) and 'b' not in mode and not args:
+            if kwargs.get('encoding') is None:
+                kwargs['encoding'] = default_encoding
+            elif kwargs['encoding'] == 'locale':
+                kwargs['encoding'] = system_encoding
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', open_wordlist)
+    monkeypatch.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: default_encoding)
+
+    assert scan._load_wordlist() == [expected]
