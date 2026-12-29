@@ -119,7 +119,7 @@ class SearchVirustotal:
                 malformed = True
                 continue
             for name in names:
-                add(name)
+                add(name.strip().removeprefix('*.') if isinstance(name, str) else name)
         return hostnames, malformed
 
     async def process(self, proxy: bool = False) -> SourceExecutionReport | None:

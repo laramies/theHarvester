@@ -165,7 +165,11 @@ uv run theHarvester -d "$AUTHORIZED_DOMAIN" -a
 
 Provide a custom path wordlist with `-w FILE`. This sends requests directly to the target and must be explicitly in scope.
 
-During a default `-a` / `--api-scan` run (guessed paths), theHarvester also sends two randomized nonexistent catch-all control probes to identify catch-all servers and drop indistinguishable responses (recording `stop_reason='wildcard-indistinguishable'` when every guessed path matches the catch-all baseline). Passing `-w FILE` (or calling `SearchApiEndpoints(..., exact_paths=True)`) enables the exact-path exception: catch-all control probes are skipped so requests stay strictly limited to the paths you supplied.
+Default scans can send up to two randomized control requests. A rate limit or service-unavailable response during these checks stops the action. A `wildcard-indistinguishable` result means the scan filtered at least one response and found no distinct endpoints.
+
+With `-w FILE` or `exact_paths=True`, the scanner skips generated controls and starts only with listed paths. A missing custom file stops the action. Same-host redirects can still lead to unlisted paths. Do not use this mode if authorization covers only the listed paths.
+
+Save custom wordlists as UTF-8. The reader tries UTF-8 first and falls back to the system encoding only if the file cannot be decoded as UTF-8. Some byte sequences are valid in both encodings and represent different characters. Before reusing a legacy wordlist, open it in its original encoding, check the paths and save it as UTF-8.
 
 ## Diagnose one provider
 

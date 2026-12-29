@@ -65,6 +65,11 @@ class DnsForce:
             runtime_seconds=None,
         )
         await control_checker.check()
+        if control_checker.query_error_count or control_checker.stop_reason:
+            self.query_error_count += control_checker.query_error_count
+            self.query_error_types.update(control_checker.query_error_types)
+            self.stop_reason = 'validation-incomplete'
+            return {}
         signatures: dict[str, set[hostchecker.HostDnsRecords]] = {}
         for control_name, parent in control_parents.items():
             record = control_checker.records.get(control_name)
@@ -103,7 +108,16 @@ class DnsForce:
         self.wildcard_filtered_count = 0
         if not hosts or not self.records:
             return resolved_pair, hosts, ips
-        control_signatures = await self._wildcard_signatures(hosts)
+        # Unvalidated observations cannot be stored as ordinary findings.
+        try:
+            control_signatures = await self._wildcard_signatures(hosts)
+        except asyncio.CancelledError, Exception:
+            self.stop_reason = 'validation-incomplete'
+            self.records = {}
+            raise
+        if self.stop_reason == 'validation-incomplete':
+            self.records = {}
+            return [], [], []
         if not control_signatures:
             return resolved_pair, hosts, ips
         filtered_records: dict[str, hostchecker.HostDnsRecords] = {}

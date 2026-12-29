@@ -1,5 +1,7 @@
 import asyncio
+import builtins
 import json
+import locale
 import ssl
 from pathlib import Path
 from types import SimpleNamespace
@@ -966,7 +968,9 @@ async def test_api_endpoint_scan_uses_only_observational_http_methods(monkeypatc
 
     async def fetch(*_args, method='GET', **_kwargs):
         methods.append(method)
-        return ''
+        if len(methods) == 1:
+            return FetcherResponse(body='', status=404, headers={})
+        return None
 
     monkeypatch.setattr(search, '_detect_schema', detect_schema)
     monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
@@ -1056,6 +1060,8 @@ async def test_api_endpoint_scan_counts_suppressed_request_failures(monkeypatch:
 
     async def fail_request(*_args, **kwargs):
         assert kwargs['include_metadata'] is True
+        if kwargs['url'] != 'https://example.com/api':
+            return FetcherResponse(body='', status=404, headers={})
         return None
 
     monkeypatch.setattr(search, '_detect_schema', detect_schema)
@@ -1094,7 +1100,9 @@ async def test_api_endpoint_scan_allows_an_operator_selected_private_target(monk
 
     async def fetch(*_args, **_kwargs):
         requests.append(True)
-        return ''
+        if len(requests) == 1:
+            return FetcherResponse(body='', status=404, headers={})
+        return None
 
     monkeypatch.setattr(search, '_detect_schema', detect_schema)
     monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
@@ -1118,7 +1126,9 @@ async def test_api_endpoint_scan_uses_a_configured_proxy(monkeypatch) -> None:
 
     async def fetch(*_args, **kwargs):
         requests.append((kwargs['proxy'], kwargs['follow_redirects']))
-        return ''
+        if len(requests) == 1:
+            return FetcherResponse(body='', status=404, headers={})
+        return None
 
     monkeypatch.setattr(search, '_detect_schema', detect_schema)
     monkeypatch.setattr(api_endpoints.AsyncFetcher, 'fetch', fetch)
@@ -1159,8 +1169,10 @@ async def test_api_endpoint_scan_builds_one_socks_proxy_session(monkeypatch: pyt
     async def detect_schema() -> str:
         return 'https'
 
-    async def fetch(*_args, **kwargs) -> None:
+    async def fetch(*_args, **kwargs) -> FetcherResponse | None:
         requests.append((kwargs['session'], kwargs['proxy']))
+        if len(requests) == 1:
+            return FetcherResponse(body='', status=404, headers={})
         return None
 
     monkeypatch.setattr(search, '_load_wordlist', lambda: [])
@@ -1411,3 +1423,33 @@ async def test_api_endpoint_scan_respects_request_limit_during_catchall_control(
     assert search.request_count == 2
     assert search.stop_reason == 'request-limit'
     assert search.get_found_endpoints() == {}
+
+
+@pytest.mark.parametrize(
+    ('payload', 'default_encoding', 'system_encoding', 'expected'),
+    [
+        pytest.param(b'/caf\xc3\xa9', 'ascii', 'ascii', '/café', id='utf8-on-ascii'),
+        pytest.param(b'/caf\xe9', 'cp1252', 'cp1252', '/café', id='legacy-default'),
+        pytest.param(b'/caf\xe9', 'utf-8', 'cp1252', '/café', id='legacy-with-python-utf8-mode'),
+        pytest.param(b'/\xc3\xa9', 'gbk', 'gbk', '/é', id='utf8-wins-over-valid-gbk'),
+        pytest.param('/茅'.encode(), 'gbk', 'gbk', '/茅', id='resaved-as-utf8'),
+    ],
+)
+def test_wordlist_encoding(tmp_path, monkeypatch, payload, default_encoding, system_encoding, expected) -> None:
+    wordlist = tmp_path / 'api_endpoints.txt'
+    wordlist.write_bytes(payload + b'\n')
+    scan = api_endpoints.SearchApiEndpoints('example.test', wordlist=str(wordlist), exact_paths=True)
+    real_open = builtins.open
+
+    def open_wordlist(file, mode='r', *args, **kwargs):
+        if file == str(wordlist) and 'b' not in mode and not args:
+            if kwargs.get('encoding') is None:
+                kwargs['encoding'] = default_encoding
+            elif kwargs['encoding'] == 'locale':
+                kwargs['encoding'] = system_encoding
+        return real_open(file, mode, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, 'open', open_wordlist)
+    monkeypatch.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: default_encoding)
+
+    assert scan._load_wordlist() == [expected]

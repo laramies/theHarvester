@@ -297,9 +297,10 @@ async def test_dns_force_preserves_legacy_result_and_typed_records(monkeypatch: 
     class FakeChecker:
         def __init__(self, _hosts: list[str], nameservers: list[str], **_kwargs: object) -> None:
             assert nameservers == ['192.0.2.53']
-            self.records = records
-            self.query_error_count = 2
-            self.query_error_types = {'TimeoutError'}
+            self.records = records if _hosts == ['www.example.com'] else {}
+            self.query_error_count = 2 if self.records else 0
+            self.query_error_types = {'TimeoutError'} if self.records else set()
+            self.stop_reason = None
 
         async def check(self) -> tuple[list[str], list[str], list[str]]:
             return ['www.example.com:192.0.2.10'], ['www.example.com'], ['192.0.2.10']

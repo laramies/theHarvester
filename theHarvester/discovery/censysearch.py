@@ -45,7 +45,7 @@ class SearchCensys:
         names = resource.get('names', [])
         if not isinstance(names, list):
             return True
-        self.totalhosts.update(name for name in names if isinstance(name, str))
+        self.totalhosts.update(name.strip().removeprefix('*.') for name in names if isinstance(name, str))
         parsed = resource.get('parsed', {})
         if not isinstance(parsed, dict):
             return True

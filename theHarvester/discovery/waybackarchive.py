@@ -4,6 +4,7 @@ from urllib.parse import unquote_plus, urlencode, urlsplit
 
 from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse, ProxyUnavailableError
+from theHarvester.lib.hostnames import normalize_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
 
 logger = logging.getLogger(__name__)
@@ -19,7 +20,7 @@ class SearchWaybackarchive:
     RUNTIME_SECONDS = 30.0
 
     def __init__(self, word, limit: int | None = 500) -> None:
-        self.word = word.strip().rstrip('.').lower()
+        self.word = normalize_hostname(word)
         self.limit = max(limit, 0) if limit is not None else None
         self.totalhosts: set = set()
         self.proxy = False

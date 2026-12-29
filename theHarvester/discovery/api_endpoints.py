@@ -582,6 +582,8 @@ class SearchApiEndpoints:
             if not self.exact_paths:
                 async with asyncio.timeout_at(deadline):
                     await self._probe_catchall_control(schema, endpoints)
+                if self.stop_reason is not None or self.request_error_count:
+                    return
 
             self.logger.info(f'Prepared {len(endpoints)} endpoints to scan with concurrency {self.concurrency}')
             urls = [f'{schema}://{self.word}{endpoint}' for endpoint in endpoints]
@@ -614,6 +616,7 @@ class SearchApiEndpoints:
 
             if (
                 self.stop_reason is None
+                and not self.request_error_count
                 and self._catchall_baseline is not None
                 and self.catchall_filtered_count > 0
                 and not self.found_endpoints
@@ -713,10 +716,20 @@ class SearchApiEndpoints:
             return 'http'
 
     def _load_wordlist(self) -> list[str]:
-        """Load and filter endpoint paths from the wordlist."""
+        """Load and filter endpoint paths from the wordlist.
+
+        Decode the whole file as UTF-8 first. Use the system locale only
+        if UTF-8 decoding fails, even when Python runs in UTF-8 mode.
+        """
         try:
-            with open(self.wordlist) as f:
-                lines = [line.strip() for line in f if line.strip() and not line.strip().startswith('#')]
+            try:
+                with open(self.wordlist, encoding='utf-8') as f:
+                    raw_lines = f.readlines()
+            except UnicodeDecodeError:
+                with open(self.wordlist, encoding='locale') as f:
+                    raw_lines = f.readlines()
+
+            lines = [line.strip() for line in raw_lines if line.strip() and not line.strip().startswith('#')]
 
             endpoints = [line if line.startswith('/') else f'/{line}' for line in lines]
 
@@ -734,6 +747,8 @@ class SearchApiEndpoints:
             return list(dict.fromkeys(variations))
 
         except OSError as e:
+            if self.exact_paths:
+                raise
             self.logger.error(f'Error loading wordlist {self.wordlist}: {e}')
             return []
 
@@ -749,9 +764,6 @@ class SearchApiEndpoints:
             return None
         if not self._claim_request():
             return None
-        saved_error_count = self.request_error_count
-        saved_error_types = set(self.request_error_types)
-        saved_stop_reason = self.stop_reason
         try:
             response, body_truncated = await self._fetch_response(url, 'GET', headers)
         except ResponseStreamError as error:
@@ -759,18 +771,24 @@ class SearchApiEndpoints:
                 response = FetcherResponse(body='', status=error.status, headers=error.headers)
                 body_truncated = True
             else:
-                return None
-        except TimeoutError, aiohttp.ClientError, OSError, TypeError, ValueError, AttributeError:
+                raise
+        except (TimeoutError, aiohttp.ClientError, OSError, TypeError, ValueError, AttributeError) as error:
+            self.request_error_count += 1
+            self.request_error_types.add(type(error).__name__)
+            self.stop_reason = 'request-errors'
             return None
-        finally:
-            if self.stop_reason not in {'request-limit', 'runtime-limit'}:
-                self.request_error_count = saved_error_count
-                self.request_error_types = saved_error_types
-                self.stop_reason = saved_stop_reason
-        if response is None:
+        if self.stop_reason is not None:
             return None
         status = getattr(response, 'status', 0)
-        if status == 0 or status in _MISSING_ENDPOINT_STATUSES or status in {429, 503}:
+        if status == 429:
+            self.stop_reason = 'rate-limited'
+            return None
+        if response is None or status in {0, 503}:
+            self.request_error_count += 1
+            self.request_error_types.add('HTTP503Error' if status == 503 else 'TransportError')
+            self.stop_reason = 'request-errors'
+            return None
+        if status in _MISSING_ENDPOINT_STATUSES:
             return None
         return response, body_truncated
 

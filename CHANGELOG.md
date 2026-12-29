@@ -48,8 +48,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added root contributor and security policies, structured issue forms, repository agent guidance, discovery terminology, and an operator-focused documentation wiki ([d090a29a](https://github.com/laramies/theHarvester/commit/d090a29a), [7c491ef5](https://github.com/laramies/theHarvester/commit/7c491ef5), [8b9d420b](https://github.com/laramies/theHarvester/commit/8b9d420b)).
 
 ### Changed
+- Custom `-w` wordlists now use UTF-8 first and fall back to the system encoding only when UTF-8 decoding fails. To preserve paths in older files, open them in their original encoding and save them as UTF-8.
 - `-f NAME` now strips only a trailing `.xml`, `.json`, or `.jsonl` extension (case-insensitive) and keeps other dots, so `-f example.com` now writes `example.com.json`, `example.com.jsonl`, and `example.com.xml` instead of `example.json`, `example.jsonl`, and `example.xml`. Scripts that read the old names should use `-f example` to keep them. Reports written earlier stay at their old paths and are not renamed. Nested extensions follow the same rule: an old `-f archive.json.bak` run wrote `archive.json.json`, `archive.json.jsonl`, and `archive.json.xml`, and `-f archive.json.jsonl` keeps those names, while `-f archive.json` strips `.json` and writes `archive.*`.
-- The OTI Labs source also accepts an OTI Labs key (`oti_...`, free at https://oti-labs.com/free-api-key) in `otilabs.key`, which is sent to the API directly as `X-OTI-Key`; any other key is still used as a RapidAPI key through the RapidAPI gateway.
+- The OTI Labs source accepts an [OTI Labs key](https://oti-labs.com/free-api-key) (`oti_...`) in `otilabs.key` for direct API access. Other keys continue to use the RapidAPI gateway. Neither route follows HTTP redirects.
 - Scoped `--proxies` to supported HTTP(S) requests while allowing DNS queries through operator-selected recursive resolvers in the same run.
 - Raised the minimum supported Python version to 3.14, selected it for source checkouts, and limited release validation to that runtime.
 - Replaced the maintenance-only UltraJSON dependency with Python's standard `json` module for provider payloads and legacy reports, removing the native runtime extension without changing JSONL or API serialization.
@@ -110,6 +111,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserved valid SpecStream observations when another row or the next-page cursor is malformed.
 - Wrote legacy XML reports in UTF-8 on all platforms and restored the CLI's display of newly found rows after DNS brute force.
 - Preserved provider HTTP, transport, and malformed-response failures in saved source outcomes so incomplete collection remains uncertain in hostname comparisons; restored JSON response decoding for DeHashed and Leak-Lookup.
+- Kept the parent hostname of wildcard certificate names from Censys and VirusTotal, for example `dev.example.com` for `*.dev.example.com`, instead of dropping the name.
 - Made explicit HTTP proxy mode fail closed with a sanitized `proxy-unavailable` source outcome, and kept one proxy identity and session across the CriminalIP scan, poll, and report conversation.
 - Reused one connection pool, proxy identity, and cookie jar across Censys and GitHub Code pagination while keeping provider sessions isolated and cancellation-safe.
 - Sent a stable, versioned theHarvester identity with provider and API requests while preserving explicit browser identities for sources that require them.

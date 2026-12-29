@@ -997,6 +997,40 @@ async def test_dns_brute_query_errors_are_partial_even_without_findings(monkeypa
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('failure', ['query-error', 'cancelled', 'exception'])
+async def test_interrupted_dns_validation_never_promotes_unchecked_results(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    completed: list[CompletedResult] = []
+    candidate = 'pending.example.test'
+    record = HostDnsRecords(ipv4=('192.0.2.10',))
+    first = MagicMock(
+        records={candidate: record}, completed_count=1, stop_reason=None, query_error_count=0, query_error_types=set()
+    )
+    first.check = AsyncMock(return_value=([f'{candidate}:192.0.2.10'], [candidate], ['192.0.2.10']))
+    validation = MagicMock(records={}, stop_reason=None, query_error_count=1, query_error_types={'TimeoutError'})
+    errors = {'cancelled': asyncio.CancelledError, 'exception': RuntimeError}
+    validation.check = AsyncMock(side_effect=errors.get(failure))
+    monkeypatch.setattr(theharvester_main.dnssearch.hostchecker, 'Checker', MagicMock(side_effect=[first, validation]))
+    monkeypatch.setattr(theharvester_main, 'ResultStore', recording_result_store(completed))
+    run = theharvester_main.start(
+        EnumerationOptions(domain='example.test', source='', dns_brute=True, quiet=True),
+        return_dns_brute_result=True,
+    )
+    if failure in errors:
+        with pytest.raises(errors[failure]):
+            await run
+    else:
+        assert await run == []
+    validation.check.assert_awaited_once()
+    assert len(completed) == 1
+    action = completed[0].active_evidence.executions[0]
+    assert action.action == 'dns-brute'
+    assert action.status == 'partial'
+    assert action.stop_reason == ('cancelled' if failure == 'cancelled' else 'validation-incomplete')
+    assert action.error_type == errors.get(failure, TimeoutError).__name__
+    assert not action.observations
+
+
+@pytest.mark.asyncio
 async def test_dns_brute_displays_only_new_rows_in_numeric_order(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
@@ -1359,6 +1393,20 @@ async def test_explicit_dns_resolvers_normalizing_empty_fail_closed(monkeypatch:
     execution = completed.active_evidence.executions[0]
     assert execution.status == 'skipped'
     assert execution.stop_reason == 'no-valid-resolvers'
+
+
+@pytest.mark.asyncio
+async def test_resolver_file_with_utf8_bom_is_accepted(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    resolver_file = tmp_path / 'resolvers.txt'
+    resolver_file.write_text('192.0.2.53\n', encoding='utf-8-sig')
+
+    response = await theharvester_main.start(
+        EnumerationOptions(domain='example.com', source='', dns_resolve=str(resolver_file), quiet=True),
+        return_completed_result=True,
+    )
+
+    assert response[-1].active_evidence.executions[0].stop_reason == 'no-input'
 
 
 @pytest.mark.asyncio
@@ -3935,6 +3983,81 @@ async def test_api_scan_reports_exhausted_retries_truthfully(
     assert execution.stop_reason == expected_reason
     assert 'API scanning completed successfully.' not in caplog.text
     assert f'API scanning stopped with reason: {expected_reason}.' in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_missing_custom_wordlist_stops_before_any_requests(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    scanner = MagicMock()
+    monkeypatch.setattr(theharvester_main, 'DATA_DIR', tmp_path)
+    (tmp_path / 'wordlists').mkdir()
+    monkeypatch.setattr(theharvester_main.api_endpoints, 'SearchApiEndpoints', scanner)
+    scanner.return_value.do_search = AsyncMock(side_effect=AssertionError('must not start'))
+    executions = []
+    await theharvester_main.run_api_scan(
+        domain='example.test',
+        wordlist_path=str(tmp_path / 'missing.txt'),
+        use_proxy=False,
+        action_executions=executions,
+        persist_failure=AsyncMock(),
+    )
+    scanner.assert_not_called()
+    assert not list((tmp_path / 'wordlists').iterdir())
+    assert executions[0].status == 'failed'
+    assert executions[0].error_type == 'FileNotFoundError'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('status', 'expected_status', 'reason', 'error'),
+    [
+        (429, 'rate-limited', 'rate-limited', None),
+        (503, 'partial', 'request-errors', 'HTTP503Error'),
+        (None, 'partial', 'request-errors', 'TimeoutError'),
+    ],
+)
+async def test_control_failure_stops_further_requests(
+    monkeypatch: pytest.MonkeyPatch, status: int | None, expected_status: str, reason: str, error: str | None
+) -> None:
+    scanner = theharvester_main.api_endpoints.SearchApiEndpoints
+    monkeypatch.setattr(scanner, '_detect_schema', AsyncMock(return_value='https'))
+    monkeypatch.setattr(scanner, '_load_wordlist', lambda self: ['/example'])
+    monkeypatch.setattr(scanner, 'MAX_RETRIES', 0)
+    reply = AsyncMock()
+    if status is None:
+        reply.side_effect = TimeoutError
+    else:
+        reply.return_value = FetcherResponse(body='', status=status, headers={'Retry-After': '60'})
+    monkeypatch.setattr(AsyncFetcher, 'fetch', reply)
+    executions = []
+    await theharvester_main.run_api_scan(
+        domain='example.test', wordlist_path='', use_proxy=False, action_executions=executions, persist_failure=AsyncMock()
+    )
+    assert reply.await_count == 1
+    action = executions[0]
+    assert (action.status, action.stop_reason, action.error_type) == (expected_status, reason, error)
+    assert action.result_count == 0
+
+
+@pytest.mark.asyncio
+async def test_filtered_response_does_not_mask_a_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fetch(*_args, url: str, **_kwargs) -> FetcherResponse:
+        if url.endswith('/timeout'):
+            raise TimeoutError
+        return FetcherResponse(body='', status=200, headers={})
+
+    scanner = theharvester_main.api_endpoints.SearchApiEndpoints
+    monkeypatch.setattr(scanner, '_detect_schema', AsyncMock(return_value='https'))
+    monkeypatch.setattr(scanner, '_load_wordlist', lambda self: ['/timeout', '/other'])
+    monkeypatch.setattr(AsyncFetcher, 'fetch', fetch)
+    executions = []
+    await theharvester_main.run_api_scan(
+        domain='example.test', wordlist_path='', use_proxy=False, action_executions=executions, persist_failure=AsyncMock()
+    )
+    action = executions[0]
+    assert action.status == 'partial'
+    assert action.stop_reason == 'request-errors'
+    assert action.error_type == 'TimeoutError'
+    assert action.result_count == 0
 
 
 @pytest.mark.asyncio

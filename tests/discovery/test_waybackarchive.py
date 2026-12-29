@@ -113,6 +113,28 @@ async def test_process_normalizes_the_requested_domain(monkeypatch: pytest.Monke
 
 
 @pytest.mark.asyncio
+async def test_process_normalizes_idn_target(monkeypatch: pytest.MonkeyPatch) -> None:
+    requests: list[dict[str, list[str]]] = []
+
+    async def fake_fetch_all(urls: list[str], **_kwargs: object) -> list[FetcherResponse]:
+        query = parse_qs(urlparse(urls[0]).query)
+        requests.append(query)
+        payload = ''
+        if query['url'] == ['*.xn--mnchen-3ya.example.test']:
+            payload = 'https://api.xn--mnchen-3ya.example.test/path'
+        return cdx_response(payload)
+
+    monkeypatch.setattr(waybackarchive.AsyncFetcher, 'fetch_all', fake_fetch_all)
+
+    search = waybackarchive.SearchWaybackarchive('München.Example.TEST.')
+    report = await search.process()
+
+    assert report is None
+    assert await search.get_hostnames() == {'api.xn--mnchen-3ya.example.test'}
+    assert requests[0]['url'] == ['*.xn--mnchen-3ya.example.test']
+
+
+@pytest.mark.asyncio
 async def test_process_keeps_partial_results_when_a_later_page_times_out(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

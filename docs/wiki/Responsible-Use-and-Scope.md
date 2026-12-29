@@ -20,7 +20,7 @@ Select only the providers needed for the task. Do not treat a provider key, bug-
 | `--routeviews` | Provider-facing | Queries RouteViews for external routing relationships. |
 | `--vhost`, `--vhost-*` | Target-facing | Probes literal IP endpoints with candidate SNI and HTTP `Host` values. |
 | `--screenshot DIR` | Target-facing | Opens discovered web services in a browser. |
-| `-a`, `--api-scan` | Target-facing | Requests common API paths from the target plus two randomized catch-all control probes unless `-w FILE` / `exact_paths=True` restricts requests strictly to supplied paths. |
+| `-a`, `--api-scan` | Target-facing | Default scans may send up to two randomized control requests. Custom wordlists skip these controls. Same-host redirects can reach unlisted paths. |
 
 ### DNS actions
 
@@ -30,11 +30,11 @@ Reverse DNS deduplicates addresses across overlapping `/24` ranges. It uses a se
 
 Use `--dns-resolvers IPS_OR_FILE` to select resolver addresses for DNS brute force, reverse lookup, or recursive DNS without enabling hostname resolution. `--dns-resolve [IPS_OR_FILE]` selects resolvers and enables hostname resolution.
 
-DNS brute force (`-c`, `--dns-brute`) generates randomized nonexistent control labels under each parent domain to detect wildcard DNS baselines and filter out wildcard-indistinguishable guesses.
+DNS brute force (`-c`, `--dns-brute`) generates randomized nonexistent control labels under each parent domain to detect wildcard DNS baselines and filter out wildcard-indistinguishable guesses. If validation fails, the action records an incomplete result and withholds unvalidated names and addresses from findings and subsequent actions.
 
 ### API-path scanning
 
-Default API-path scans (`-a`, `--api-scan` without `-w FILE`) send two randomized nonexistent path probes before testing guessed wordlist entries so catch-all HTTP responses can be detected and filtered. When an operator supplies an explicit wordlist via `-w FILE` (or instantiates `SearchApiEndpoints(..., exact_paths=True)`), theHarvester skips those generated catch-all probes and limits requests strictly to the operator-supplied paths.
+Default API-path scans may send up to two randomized control requests before checking common paths. With `-w FILE` or `exact_paths=True`, only listed paths are used as starting points and no randomized controls are sent. Same-host redirects can still reach paths outside that list. Confirm that those requests are authorized.
 
 ### RouteViews
 
