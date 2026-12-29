@@ -1459,7 +1459,8 @@ async def start(
     if resolver_input:
         resolver_candidates: list[str] = []
         if await anyio.Path(resolver_input).exists():
-            async with await anyio.open_file(resolver_input, encoding='UTF-8') as fp:
+            # utf-8-sig drops the byte order mark that Windows editors and PowerShell write.
+            async with await anyio.open_file(resolver_input, encoding='utf-8-sig') as fp:
                 async for line in fp:
                     resolver_candidates.append(line)
         else:
