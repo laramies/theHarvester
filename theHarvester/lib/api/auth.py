@@ -29,6 +29,13 @@ def browser_session_token(configured_api_key: str) -> str:
     return hmac.digest(configured_api_key.encode(), BROWSER_SESSION_CONTEXT, 'sha256').hex()
 
 
+def _matches(supplied: str | None, expected: str) -> bool:
+    """Compare in constant time; compare_digest rejects non-ASCII str, so compare UTF-8 bytes."""
+    if supplied is None:
+        return False
+    return secrets.compare_digest(supplied.encode('utf-8', 'surrogatepass'), expected.encode('utf-8', 'surrogatepass'))
+
+
 def get_api_key(
     request: Request,
     x_api_key: Annotated[str | None, Header(alias='X-API-Key')] = None,
@@ -42,9 +49,8 @@ def get_api_key(
             detail=f'{API_KEY_ENV_VAR} is not configured',
         )
 
-    valid_header = x_api_key is not None and secrets.compare_digest(x_api_key, configured_api_key)
-    expected_cookie = browser_session_token(configured_api_key)
-    valid_cookie = api_key_cookie is not None and secrets.compare_digest(api_key_cookie, expected_cookie)
+    valid_header = _matches(x_api_key, configured_api_key)
+    valid_cookie = _matches(api_key_cookie, browser_session_token(configured_api_key))
     if not valid_header and not valid_cookie:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -52,7 +58,7 @@ def get_api_key(
         )
     if valid_cookie and not valid_header and request.method not in {'GET', 'HEAD', 'OPTIONS'}:
         expected_origin = str(request.base_url).rstrip('/')
-        if not secrets.compare_digest(request.headers.get('origin', ''), expected_origin):
+        if not _matches(request.headers.get('origin', ''), expected_origin):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail='Invalid request origin',

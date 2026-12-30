@@ -1750,3 +1750,83 @@ async def test_completed_results_are_ordered_by_instant_across_offsets(tmp_path)
     rows = await store.list_runs()
 
     assert [row['target'] for row in rows] == ['later.example', 'earlier.example']
+
+
+def _shodan_run(details: dict[str, object]) -> CompletedResult:
+    from theHarvester.lib.shodan_evidence import ShodanHostObservation
+
+    collected_at = datetime(2026, 8, 14, 12, 2, tzinfo=UTC)
+    return CompletedResult.finish(
+        target='example.com',
+        started_at=collected_at,
+        completed_at=collected_at,
+        groups={},
+        source_executions=(SourceExecution('shodan', 'completed', 1, 1),),
+        observations=(ResultObservation('shodan', 'shodan-host', '192.0.2.10'),),
+        shodan_hosts=(ShodanHostObservation.from_record('192.0.2.10', details),),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('hostnames', [['ptr .'], ['PTR . .', 'Mail.Example.COM.', ' . ']])
+async def test_shodan_hostnames_with_spaced_root_dots_round_trip_through_storage_and_export(tmp_path, hostnames) -> None:
+    from theHarvester.lib.completed_result import parse_result_jsonl
+
+    result = _shodan_run(
+        {
+            'hostnames': hostnames,
+            'domains': hostnames,
+            'services': [{'port': 443, 'transport': 'tcp', 'tls': {'subject_alt_names': hostnames}}],
+        }
+    )
+    store = ResultStore(tmp_path / 'stash.sqlite')
+    await store.initialize()
+    await store.save_run(result)
+    try:
+        loaded = await store.load_run(result.run_id)
+        assert loaded == result
+        _summary, findings = parse_result_jsonl(loaded.jsonl())
+        assert findings[0]['details'] == result.shodan_hosts[0].to_details()
+
+        exported_database = tmp_path / 'portable.sqlite'
+        await store.export_database(exported_database)
+        exported = ResultStore(exported_database)
+        try:
+            assert await exported.load_run(result.run_id) == result
+        finally:
+            await exported.dispose()
+    finally:
+        await store.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    'statement',
+    [
+        'INSERT INTO result_origins (run_id, result_position, execution_position) VALUES (?, 0, 99)',
+        'INSERT INTO result_origins (run_id, result_position, execution_position) VALUES (?, 99, 0)',
+    ],
+)
+async def test_load_run_reports_dangling_result_origins_as_store_errors(tmp_path, statement) -> None:
+    database = tmp_path / 'uploaded.sqlite'
+    result = CompletedResult.finish(
+        target='example.com',
+        started_at=datetime(2026, 8, 14, 12, tzinfo=UTC),
+        completed_at=datetime(2026, 8, 14, 12, 1, tzinfo=UTC),
+        groups={'hostname': ['a.example.com']},
+        source_executions=(SourceExecution('crtsh', 'completed', 1, 1),),
+        observations=(ResultObservation('crtsh', 'hostname', 'a.example.com'),),
+    )
+    store = ResultStore(database)
+    await store.initialize()
+    await store.save_run(result)
+    await store.dispose()
+    with sqlite3.connect(database) as db:
+        db.execute(statement, (str(result.run_id),))
+
+    store = ResultStore(database)
+    try:
+        with pytest.raises(ResultStoreError, match='result origin references missing evidence'):
+            await store.load_run(result.run_id)
+    finally:
+        await store.dispose()

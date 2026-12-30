@@ -1,5 +1,19 @@
-from theHarvester.discovery import apisguru, bevigil, builtwith, gitlabsearch, intelxsearch, rocketreach, urlscan, vantaprism, zoomeyesearch
+import pytest
+
+from theHarvester.discovery import (
+    apisguru,
+    bevigil,
+    builtwith,
+    gitlabsearch,
+    intelxsearch,
+    rocketreach,
+    urlscan,
+    vantaprism,
+    zoomeyesearch,
+)
 from theHarvester.lib.source_catalog import SOURCE_SPECS, ActivityClass, ResultRoute, SourceSpec, get_source_spec, resolve_sources
+
+_NON_PASSIVE_SOURCES = frozenset(name for name, spec in SOURCE_SPECS.items() if spec.activity is not ActivityClass.PASSIVE)
 
 
 def test_dead_threatcrowd_source_is_not_selectable() -> None:
@@ -125,3 +139,28 @@ def test_crt_name_is_a_separate_passive_hostname_source() -> None:
     assert spec is SOURCE_SPECS['crt-name']
     assert spec.routes == frozenset({ResultRoute.SUBDOMAINS})
     assert spec.activity is ActivityClass.PASSIVE
+
+
+@pytest.mark.parametrize('capability', ['subdomains', 'emails', 'ips', 'asns', 'urls', 'people', 'breaches'])
+def test_capability_selectors_expand_only_to_passive_sources(capability: str) -> None:
+    assert resolve_sources(capability) == sorted(
+        name for name, spec in SOURCE_SPECS.items() if spec.activity is ActivityClass.PASSIVE and capability in spec.capabilities
+    )
+
+
+def test_subdomain_and_ip_selectors_leave_out_dns_and_direct_sources() -> None:
+    assert not _NON_PASSIVE_SOURCES & set(resolve_sources('subdomains'))
+    assert not _NON_PASSIVE_SOURCES & set(resolve_sources('ips'))
+    assert {'criminalip', 'pentesttools', 'shodan', 'shodanInternetDB', 'subdomainfinderc99'} <= _NON_PASSIVE_SOURCES
+
+
+def test_capability_selectors_combine_with_explicitly_named_non_passive_sources() -> None:
+    selected = resolve_sources('subdomains,shodan')
+
+    assert selected == sorted({*resolve_sources('subdomains'), 'shodan'})
+    assert _NON_PASSIVE_SOURCES & set(selected) == {'shodan'}
+
+
+def test_capability_selectors_are_case_insensitive() -> None:
+    assert resolve_sources('Subdomains') == resolve_sources('subdomains')
+    assert resolve_sources(['IPS', ' Emails ']) == resolve_sources('ips,emails')

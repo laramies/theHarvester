@@ -1231,3 +1231,211 @@ def test_dispatch_now_continues_when_one_target_fails_validation_error(tmp_path,
         assert by_target['example.org'].state == 'queued'
 
     asyncio.run(scenario())
+
+
+def _corrupt_stored_schedule(database, schedule_id: str, *, run: dict | None = None, timing: dict | None = None) -> None:
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(database)) as connection:
+        stored_run, stored_timing = connection.execute(
+            'SELECT run_json, timing_json FROM schedules WHERE schedule_id = ?',
+            (schedule_id,),
+        ).fetchone()
+        connection.execute(
+            'UPDATE schedules SET run_json = ?, timing_json = ? WHERE schedule_id = ?',
+            (
+                json.dumps({**json.loads(stored_run), **(run or {})}),
+                json.dumps({**json.loads(stored_timing), **(timing or {})}),
+                schedule_id,
+            ),
+        )
+        connection.commit()
+
+
+@pytest.mark.parametrize(
+    'start_at',
+    [
+        '9999-12-31T23:30:00+00:00',
+        '0001-01-01T00:00:00+05:00',
+        '1969-12-31T23:59:59+00:00',
+        '3000-01-01T00:00:00+00:00',
+        '2999-12-31T23:00:00-05:00',
+    ],
+)
+def test_schedule_api_rejects_start_times_outside_the_supported_range(tmp_path, monkeypatch, start_at: str) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+    headers = {'X-API-Key': 'test-key'}
+
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        created = client.post('/api/v1/schedules', headers=headers, json=_payload(start_at=start_at))
+        listed = client.get('/api/v1/schedules', headers=headers)
+
+    assert created.status_code == 422
+    assert 'start_at must be on or after 1970-01-01T00:00:00Z and before 3000-01-01T00:00:00Z' in created.text
+    assert listed.status_code == 200
+    assert listed.json() == []
+
+
+@pytest.mark.parametrize('frequency', ['hourly', 'daily', 'weekly', 'monthly'])
+def test_latest_supported_start_time_derives_occurrences_without_overflow(frequency: str) -> None:
+    from theHarvester.lib.api.schedule_models import ScheduleTiming
+
+    timing = ScheduleTiming.model_validate(
+        {
+            'frequency': frequency,
+            'start_at': '2999-12-31T23:59:59+00:00',
+            'timezone': 'Pacific/Kiritimati',
+            'interval': 365,
+        }
+    )
+
+    occurrences = timing.upcoming_occurrences(timing.first_due_at(), now=datetime(2026, 1, 1, tzinfo=UTC))
+
+    assert len(occurrences) == 5
+    assert occurrences == sorted(occurrences)
+
+
+def test_schedule_listing_offsets_are_bounded(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+    headers = {'X-API-Key': 'test-key'}
+
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        schedule_id = client.post('/api/v1/schedules', headers=headers, json=_payload()).json()['schedule_id']
+        schedules = client.get('/api/v1/schedules', headers=headers, params={'offset': 10**20})
+        dispatches = client.get(f'/api/v1/schedules/{schedule_id}/dispatches', headers=headers, params={'offset': 10**20})
+
+    assert schedules.status_code == 422
+    assert dispatches.status_code == 422
+
+
+def test_schedule_api_rejects_a_template_whose_resolved_sources_are_empty(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+    headers = {'X-API-Key': 'test-key'}
+    payload = _payload()
+    payload['run'] = {'target': 'example.test', 'sources': [',']}
+
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        created = client.post('/api/v1/schedules', headers=headers, json=payload)
+        listed = client.get('/api/v1/schedules', headers=headers)
+
+    assert created.status_code == 422
+    assert listed.json() == []
+
+
+def test_invalid_stored_schedule_is_reported_without_breaking_its_routes(tmp_path, monkeypatch) -> None:
+    from tests.runtime_helpers import static_runtime
+    from theHarvester.lib.api.api import create_app
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    headers = {'X-API-Key': 'test-key'}
+    runtime = static_runtime(enabled=True, available=True)
+
+    with TestClient(create_app(runtime_factory=lambda: runtime)) as client:
+        valid_id = client.post('/api/v1/schedules', headers=headers, json=_payload()).json()['schedule_id']
+        stale_id = client.post('/api/v1/schedules', headers=headers, json=_payload()).json()['schedule_id']
+        far_id = client.post('/api/v1/schedules', headers=headers, json=_payload()).json()['schedule_id']
+        _corrupt_stored_schedule(tmp_path / 'schedules.sqlite', stale_id, run={'legacy_option': True})
+        _corrupt_stored_schedule(tmp_path / 'schedules.sqlite', far_id, timing={'start_at': '9999-12-31T23:30:00+00:00'})
+
+        listed = client.get('/api/v1/schedules', headers=headers)
+        detail = client.get(f'/api/v1/schedules/{stale_id}', headers=headers)
+        resumed = client.post(f'/api/v1/schedules/{stale_id}/resume', headers=headers)
+        run_now = client.post(f'/api/v1/schedules/{far_id}/run-now', headers=headers)
+        dispatches = client.get(f'/api/v1/schedules/{stale_id}/dispatches', headers=headers)
+        paused = client.post(f'/api/v1/schedules/{stale_id}/pause', headers=headers)
+        replaced = client.put(f'/api/v1/schedules/{stale_id}', headers=headers, json=_payload())
+        deleted = client.delete(f'/api/v1/schedules/{far_id}', headers=headers)
+
+    assert listed.status_code == 200
+    by_id = {schedule['schedule_id']: schedule for schedule in listed.json()}
+    assert by_id[valid_id]['validation_error'] is None
+    assert by_id[stale_id]['validation_error'] == 'run.legacy_option: Extra inputs are not permitted'
+    assert by_id[stale_id]['run']['legacy_option'] is True
+    assert by_id[stale_id]['upcoming_occurrences'] == []
+    assert by_id[far_id]['validation_error'].startswith('timing.start_at: Value error, start_at must be on or after')
+    assert by_id[far_id]['timing']['start_at'] == '9999-12-31T23:30:00+00:00'
+    assert detail.status_code == 200
+    assert detail.json()['validation_error'] == by_id[stale_id]['validation_error']
+    assert resumed.status_code == 409
+    assert resumed.json() == {'detail': 'Stored schedule is no longer valid; replace it or delete it'}
+    assert run_now.status_code == 409
+    assert dispatches.status_code == 200
+    assert dispatches.json() == []
+    assert paused.status_code == 200
+    assert paused.json()['enabled'] is False
+    assert replaced.status_code == 200
+    assert replaced.json()['validation_error'] is None
+    assert 'legacy_option' not in replaced.json()['run']
+    assert deleted.status_code == 204
+    assert runtime.worker.wake_count == 0
+
+
+def test_scheduler_pauses_an_invalid_stored_schedule_and_keeps_dispatching_others(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.api.schedule_models import ScheduleCreate
+    from theHarvester.lib.api.schedule_service import SchedulerService
+    from theHarvester.lib.api.schedule_store import ScheduleStore
+
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    due = '2026-01-01T09:00:00+00:00'
+
+    async def scenario() -> None:
+        store = ScheduleStore()
+        stale = await store.create(ScheduleCreate.model_validate({**_payload(start_at=due), 'name': 'stale'}))
+        valid = await store.create(ScheduleCreate.model_validate({**_payload(start_at=due), 'name': 'valid'}))
+        _corrupt_stored_schedule(store.database, stale.schedule_id, run={'legacy_option': True})
+        worker = ready_worker()
+        scheduler = SchedulerService(worker, enabled_check=lambda: True)
+
+        await scheduler.start()
+        try:
+            for _attempt in range(200):
+                current_valid = await store.get(valid.schedule_id)
+                current_stale = await store.get(stale.schedule_id)
+                assert current_valid is not None
+                assert current_stale is not None
+                if current_valid.last_run_at is not None and not current_stale.enabled:
+                    break
+                await asyncio.sleep(0.05)
+            assert scheduler.available is True
+        finally:
+            await scheduler.stop()
+
+        assert current_stale.enabled is False
+        assert current_stale.next_run_at is None
+        assert current_stale.last_run_at is None
+        assert current_stale.last_error == (
+            'Schedule paused because it is no longer valid: run.legacy_option: Extra inputs are not permitted'
+        )
+        assert await store.list_dispatches(stale.schedule_id) == []
+        assert current_valid.last_run_at == due
+        assert current_valid.last_error is None
+        dispatches = await store.list_dispatches(valid.schedule_id)
+        assert len(dispatches) == 2
+        run_store = RunStore()
+        assert all([await run_store.get(dispatch.run_id) is not None for dispatch in dispatches])
+
+    asyncio.run(scenario())

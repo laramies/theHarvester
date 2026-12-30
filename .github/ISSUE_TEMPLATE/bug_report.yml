@@ -54,7 +54,7 @@ body:
     attributes:
       label: theHarvester version
       description: Copy the version shown in the startup banner. If you run from source, a commit hash is helpful but optional.
-      placeholder: "Example: 4.11.1"
+      placeholder: "Example: 5.0.0"
     validations:
       required: true
 

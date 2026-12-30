@@ -11,7 +11,13 @@ from theHarvester.lib.asn_attribution import (
     asn_attribution_details,
     parse_asn_attribution_details,
 )
-from theHarvester.lib.completed_result import CompletedResult, ResultObservation, SourceExecution, parse_result_jsonl
+from theHarvester.lib.completed_result import (
+    CompletedResult,
+    ResultObservation,
+    SourceExecution,
+    encode_result_jsonl,
+    parse_result_jsonl,
+)
 from theHarvester.lib.network_evidence import (
     MAX_NETWORK_DETAILS_BYTES,
     MAX_NETWORK_OBSERVATIONS_PER_PREFIX,
@@ -1492,3 +1498,135 @@ def test_completed_result_rejects_direct_whitespace_finding() -> None:
             completed_at=datetime(2026, 8, 5, 12, 1, tzinfo=UTC),
             results=(('hostname', ' '),),
         )
+
+
+def _shodan_result(details: dict[str, object]) -> CompletedResult:
+    from theHarvester.lib.shodan_evidence import ShodanHostObservation
+
+    completed_at = datetime(2026, 8, 14, 12, 2, tzinfo=UTC)
+    return CompletedResult.finish(
+        run_id=UUID('5b0b0c7e-36c7-4d32-9d93-5c1f8e0d0a11'),
+        target='example.com',
+        started_at=completed_at,
+        completed_at=completed_at,
+        groups={},
+        source_executions=(SourceExecution('shodan', 'completed', 1, 1),),
+        observations=(ResultObservation('shodan', 'shodan-host', '192.0.2.10'),),
+        shodan_hosts=(ShodanHostObservation.from_record('192.0.2.10', details),),
+    )
+
+
+@pytest.mark.parametrize('separator', ['\u2028', '\u2029', '\x85'])
+def test_jsonl_round_trips_unicode_line_separators_in_provider_text(separator: str) -> None:
+    title = f'Sign in{separator}Portal'
+    result = _shodan_result(
+        {
+            'organization': f'Example{separator}Transit',
+            'services': [{'port': 443, 'transport': 'tcp', 'http': {'title': title, 'server': 'nginx'}}],
+        }
+    )
+
+    exported = result.jsonl()
+    # Line separators are JSON-escaped, so one record stays on one physical line
+    # even for readers that split on Unicode line boundaries.
+    assert separator not in exported
+    assert len(exported.splitlines()) == 2
+    summary, findings = parse_result_jsonl(exported.encode('utf-8'))
+
+    assert summary['result_count'] == 1
+    assert findings == [{**json.loads(line), 'actions': []} for line in exported.splitlines()[1:]]
+    assert findings[0]['details']['services'][0]['http']['title'] == title
+    assert findings[0]['details']['organization'] == f'Example{separator}Transit'
+    reencoded = encode_result_jsonl(
+        {key: value for key, value in summary.items() if key != 'type'},
+        [{key: value for key, value in finding.items() if key != 'actions'} for finding in findings],
+    )
+    assert reencoded == exported
+
+
+@pytest.mark.parametrize('separator', ['\u2028', '\u2029', '\x85'])
+def test_jsonl_parser_accepts_raw_unicode_line_separators_inside_strings(separator: str) -> None:
+    result = _shodan_result(
+        {'services': [{'port': 443, 'transport': 'tcp', 'http': {'title': f'Sign in{separator}Portal'}}]},
+    )
+    escaped = f'\\u{ord(separator):04x}'
+    raw = result.jsonl().replace(escaped, separator)
+    assert separator in raw
+
+    summary, findings = parse_result_jsonl(raw.replace('\n', '\r\n'))
+
+    assert summary['result_count'] == 1
+    assert findings[0]['details']['services'][0]['http']['title'] == f'Sign in{separator}Portal'
+
+
+@pytest.mark.parametrize(
+    ('hostnames', 'expected'),
+    [
+        (['ptr .'], ['ptr']),
+        (['PTR . .', 'Api.Example.TEST.', ' . ', '.'], ['api.example.test', 'ptr']),
+        (['host\u00a0.'], ['host']),
+    ],
+)
+def test_shodan_hostname_normalization_is_idempotent(hostnames: list[str], expected: list[str]) -> None:
+    from theHarvester.lib.shodan_evidence import ShodanHostObservation
+
+    details = {
+        'hostnames': hostnames,
+        'domains': hostnames,
+        'services': [{'port': 443, 'transport': 'tcp', 'tls': {'subject_alt_names': hostnames}}],
+    }
+    observation = ShodanHostObservation.from_record('192.0.2.10', details)
+    canonical = observation.to_details()
+
+    assert canonical['hostnames'] == expected
+    assert canonical['domains'] == expected
+    assert canonical['services'][0]['tls']['subject_alt_names'] == expected
+    assert ShodanHostObservation.from_record('192.0.2.10', canonical) == observation
+    _summary, findings = parse_result_jsonl(_shodan_result(details).jsonl())
+    assert findings[0]['details'] == canonical
+
+
+@pytest.mark.parametrize(
+    'details',
+    [
+        {'organization': json.loads('"\\ud800"'), 'services': [{'port': 443, 'transport': 'tcp'}]},
+        {'hostnames': [json.loads('"a\\udfff.example"')], 'services': [{'port': 443, 'transport': 'tcp'}]},
+        {'services': [{'port': 443, 'transport': 'tcp', 'http': {'title': json.loads('"\\udc80"')}}]},
+    ],
+)
+def test_shodan_evidence_rejects_text_that_cannot_be_stored_as_utf8(details: dict[str, object]) -> None:
+    from theHarvester.lib.shodan_evidence import ShodanHostObservation
+
+    with pytest.raises(ValueError, match='must be valid Unicode text'):
+        ShodanHostObservation.from_record('192.0.2.10', details)
+
+
+@pytest.mark.parametrize('evidence_status', ['partial', 'failed'])
+def test_explicit_incomplete_status_is_not_upgraded_by_completed_executions(evidence_status: str) -> None:
+    started_at = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+    result = CompletedResult.finish(
+        target='example.com',
+        started_at=started_at,
+        completed_at=started_at,
+        groups={'hostname': ['a.example.com']},
+        source_executions=(SourceExecution('crtsh', 'completed', 1, 1),),
+        observations=(ResultObservation('crtsh', 'hostname', 'a.example.com'),),
+        evidence_status=evidence_status,
+    )
+
+    assert result.status == 'partial'
+    assert json.loads(result.jsonl().splitlines()[0])['evidence_status'] == 'partial'
+
+
+def test_all_failed_executions_remain_failed_with_a_partial_checkpoint_status() -> None:
+    started_at = datetime(2026, 8, 5, 12, 0, tzinfo=UTC)
+    result = CompletedResult.finish(
+        target='example.com',
+        started_at=started_at,
+        completed_at=started_at,
+        groups={},
+        source_executions=(SourceExecution('crtsh', 'failed', 1, 0, error_type='TimeoutError'),),
+        evidence_status='partial',
+    )
+
+    assert result.status == 'failed'

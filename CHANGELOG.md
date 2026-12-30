@@ -7,7 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [5.0.0] - 2026-12-30
+
+### Upgrade notes
+Version 5.0.0 contains breaking changes. Read [Moving from 4.11 to 5.0](docs/wiki/Moving-from-4.11-to-5.0.md) before upgrading existing commands, services, configuration, or automation.
+- Python 3.14 is now the minimum and only supported runtime.
+- The `restfulHarvest` command and `theHarvester.restfulHarvest` module are replaced by `harvestview`, which serves HarvestView and the REST API.
+- The unversioned REST routes and `/additional/*` provider routes are replaced by the authenticated `/api/v1` run contract. Every request needs the operator's `X-API-Key`, and a run is submitted and then polled instead of returning findings directly.
+- The SlowAPI request limiter, its `--rate-limit` launcher option, and `API_RATE_LIMIT` are removed with no built-in replacement.
+- The unused `-e`/`--dns-server` option is removed; use `--dns-resolvers`.
+- The source names `bitbucket`, `chaos`, `linkedin`, `linkedin_links`, `netcraft`, `omnisint`, `sublist3r`, `threatcrowd`, `venacus`, and `zoomeyeapi` are removed. Use `projectdiscovery` instead of `chaos` and `zoomeye` instead of `zoomeyeapi`.
+- `-b all` now selects only P0 passive sources. The P1 DNS sources (`pentesttools`, `shodan`, `shodanInternetDB`, `subdomainfinderc99`) and the P2 direct source (`criminalip`) run only when named explicitly. The new capability selectors such as `-b subdomains` also select P0 sources only.
+- `-f NAME` now strips only a trailing `.xml`, `.json`, or `.jsonl` extension, so `-f example.com` writes `example.com.json` instead of `example.json`.
+- Censys now needs a Personal Access Token in `censys.token` (with optional `censys.organization_id`) instead of `censys.id` and `censys.secret`. The `haveibeenpwned` source is now keyless; a paid HIBP key belongs under the new `hibpverified` block. An existing `~/.theHarvester/api-keys.yaml` is read instead of the bundled template, so compare it with the new template and move these keys.
+
 ### Added
+- Added capability selectors `subdomains`, `emails`, `ips`, `asns`, `urls`, `people`, and `breaches` for `-b` and REST `sources`. Selectors are case-insensitive, form a union, can be mixed with source names, and select only P0 passive sources; P1 DNS and P2 direct sources run only when named.
+- Added OTI Labs Domain Intelligence passive discovery of subdomains and resolved host addresses, configured with `otilabs.key`. An [OTI Labs key](https://oti-labs.com/free-api-key) (`oti_...`) goes directly to the API, and any other key uses the RapidAPI gateway. Neither route follows HTTP redirects.
+- Added Profundis passive subdomain discovery with `profundis.key` and an optional `profundis.max_credits` spending ceiling per request (default `10`), independent of the `-l` result limit.
+- Added keyless Subdomain API passive subdomain discovery through `subdomainapi`.
 - Added keyless VantaPrism passive discovery of subdomains and login URLs seen in infostealer logs. Results are limited to the exact target. URLs are saved without user info, query strings or fragments. A run is reported as partial when the provider's employee or user URL list reaches its cap.
 - Added WhoisFreaks passive subdomain discovery from the WhoisFreaks Subdomains Lookup API with API-key configuration in `api-keys.yaml`. Pagination uses page numbers of up to 100 records per page and stops at the reported `total_pages` or on an empty page, and a page whose `current_page` does not match the request is reported as an invalid response. The `-l` limit counts returned records and caps logical page requests at the number of full pages it needs: a run stopped by the limit is saved as `completed/result-limit`, and one that reaches the request cap on short pages before the limit as `partial/request-limit`. A zero-record answer is a normal end of the run, and a `429` keeps hostnames from earlier pages and is saved as `partial/http-429`, or as `rate-limited/http-429` when there are none. The transport rejects redirects and reports oversized JSON as `partial/response-limit`. The adapter does not retry pages, although aiohttp may resend an idempotent request.
 - Added SearchApi search discovery for subdomains and emails with API-key configuration in `api-keys.yaml`, page-number pagination that follows the response's `pagination.next` and is bounded at ten pages per query (reported as partial coverage when reached), links counted once across pages and across the two queries while new snippet text from a repeated link is still parsed, zero-result answers treated as a normal end of the query, and host evidence for `google.com/goto` redirect rows taken from the row's own `domain` and `displayed_link` so no Google address is reported.
@@ -51,7 +69,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 - Custom `-w` wordlists now use UTF-8 first and fall back to the system encoding only when UTF-8 decoding fails. To preserve paths in older files, open them in their original encoding and save them as UTF-8.
 - `-f NAME` now strips only a trailing `.xml`, `.json`, or `.jsonl` extension (case-insensitive) and keeps other dots, so `-f example.com` now writes `example.com.json`, `example.com.jsonl`, and `example.com.xml` instead of `example.json`, `example.jsonl`, and `example.xml`. Scripts that read the old names should use `-f example` to keep them. Reports written earlier stay at their old paths and are not renamed. Nested extensions follow the same rule: an old `-f archive.json.bak` run wrote `archive.json.json`, `archive.json.jsonl`, and `archive.json.xml`, and `-f archive.json.jsonl` keeps those names, while `-f archive.json` strips `.json` and writes `archive.*`.
-- The OTI Labs source accepts an [OTI Labs key](https://oti-labs.com/free-api-key) (`oti_...`) in `otilabs.key` for direct API access. Other keys continue to use the RapidAPI gateway. Neither route follows HTTP redirects.
 - Scoped `--proxies` to supported HTTP(S) requests while allowing DNS queries through operator-selected recursive resolvers in the same run.
 - Raised the minimum supported Python version to 3.14, selected it for source checkouts, and limited release validation to that runtime.
 - Replaced the maintenance-only UltraJSON dependency with Python's standard `json` module for provider payloads and legacy reports, removing the native runtime extension without changing JSONL or API serialization.
@@ -67,18 +84,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Migrated BuiltWith to the current v23 Domain API with privacy-preserving request controls, nested result parsing, and truthful partial or failed outcomes.
 - Migrated Censys discovery from the deprecated Python Search SDK to the Censys Platform API, using a Personal Access Token and optional organization ID.
 - API endpoint scans now attempt every configured path by default while retaining fixed concurrency, per-request timeouts, retries, and a per-response body limit; explicit library request and runtime limits still report partial coverage.
-- Removed the transport-wide delay before reading ready HTTP responses, bounded Wayback Archive to 30 seconds and Common Crawl to 120 seconds, kept both sources within the requested result limit, and made long-source progress visible in verbose mode. Common Crawl now requests one 50-record page at a time instead of bursting page batches.
+- Removed the transport-wide delay before reading ready HTTP responses, bounded Wayback Archive to 30 seconds and Common Crawl to 120 seconds, kept both sources within the requested result limit, and made long-source progress visible in verbose mode. Common Crawl now requests one page at a time instead of bursting page batches.
 - Made Baidu prefer direct browser-backed site queries with an HTTP fallback, and made Baidu, crt.sh, HackerTarget, Have I Been Pwned, Mojeek, OTX, and Robtex report blocked, malformed, or transport failures truthfully. Also fixed HackerTarget CSV parsing and Robtex AAAA results.
 - Hardened BufferOver, ProjectDiscovery, DNSDumpster, ONYPHE, and URLScan parsing and result attribution, including scoped typed results and bounded URLScan pagination.
 - Made `harvestview` the sole launcher for the local web application and REST API.
 - Standardized SQLite, JSONL, API, and HarvestView result names on `hostname` and `ip` without a presentation alias.
 - Standardized URL-producing adapters, JSON, JSONL, SQLite, and API evidence on one `url` result kind while preserving producer provenance.
 - Replaced the unversioned and provider-specific REST routes with one authenticated `/api/v1` source and run contract shared with CLI execution semantics.
-- Fixed proxied POST requests so they retain the request method, body, and query parameters.
 - Migrated Pentest-Tools discovery to its API v2 Bearer-authenticated scan, status, and output endpoints.
 - Included HIBP verified-domain in `all` and matching capability selectors like every other P0 source.
 - Changed `-b all` to select every cataloged P0 passive source once while leaving P1 DNS and P2 direct sources available through explicit selection.
-- Expanded Common Crawl discovery to use every unique crawl ending within one year of the newest catalog entry, validate catalog endpoints, batch requests, cap each query at 100 pages, and enforce the CLI result limit across page requests ([249ce64b](https://github.com/laramies/theHarvester/commit/249ce64b), [70470cd8](https://github.com/laramies/theHarvester/commit/70470cd8)).
+- Expanded Common Crawl discovery to use every unique crawl ending within one year of the newest catalog entry (or every cataloged crawl when the result limit is disabled), validate catalog endpoints, follow every page the index reports without a per-query page cap, stop a query after three consecutive page errors, and enforce the CLI result limit across page requests. The source's 120-second runtime limit bounds the whole run and keeps collected hosts as partial evidence ([249ce64b](https://github.com/laramies/theHarvester/commit/249ce64b), [70470cd8](https://github.com/laramies/theHarvester/commit/70470cd8)).
 - Completed bounded pagination for Wayback Archive and Cert Spotter, including continuation handling, truncation diagnostics, and preservation of partial results on provider failures ([df6ff2c9](https://github.com/laramies/theHarvester/commit/df6ff2c9), [f85a08ff](https://github.com/laramies/theHarvester/commit/f85a08ff)).
 - Routed operator messages and diagnostics through logging, preserved host logging policy and existing handlers, and configured logging for the API service ([8a7b8b71](https://github.com/laramies/theHarvester/commit/8a7b8b71)).
 - Added credential configuration adapters, deferred proxy configuration loading until required, and retained compatibility accessors such as `Core.brave_key()` ([ccd91176](https://github.com/laramies/theHarvester/commit/ccd91176)).
@@ -86,19 +102,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Replaced deprecated hostname resolution with `getaddrinfo`-based handling ([6a847435](https://github.com/laramies/theHarvester/commit/6a847435)).
 - Reworked routine CI to use read-only permissions, non-mutating Ruff checks, offline tests, and explicit opt-in live provider checks ([72e5820f](https://github.com/laramies/theHarvester/commit/72e5820f)).
 - Grouped GitHub Actions, Python, and Docker Dependabot updates with a seven-day cooldown, and added a seven-day `uv` dependency freshness window ([7a947b66](https://github.com/laramies/theHarvester/commit/7a947b66), [52a79cdb](https://github.com/laramies/theHarvester/commit/52a79cdb)).
-- Updated runtime dependencies: `aiohttp` to `3.14.3`, `beautifulsoup4` to `4.15.0`, `certifi` to `2026.6.17`, `fastapi` to `0.138.1`, and `uvicorn` to `0.52.1`.
-- Replaced `mypy` 2.1.0 with `ty` 0.0.72 for type checking. Updated `pytest` to `9.1.1`, `pytest-asyncio` to `1.4.0`, `pytest-playwright` to `0.8.0`, and `ruff` to `0.16.3`.
+- Updated runtime dependencies: `aiohttp` to `3.14.4`, `beautifulsoup4` to `4.15.0`, `certifi` to `2026.6.17`, `fastapi` to `0.138.1`, and `uvicorn` to `0.52.1`.
+- Added `sqlalchemy` `2.0.51` as a runtime dependency for the local results database and the HarvestView schedule control database.
+- Removed the runtime dependencies `aiofiles`, `aiomultiprocess`, `censys`, `dnspython`, `lxml`, `retrying`, `shodan`, `slowapi`, and `ujson`, and moved `httpx` to the development group because only the tests use it.
+- Removed `mypy` 2.1.0, `mypy-extensions`, `types-certifi`, `types-chardet`, `types-ujson`, and `wheel` from the development group; type checking uses `ty`, updated to `0.0.72`. Added `pytest-playwright` `0.8.0` and `trustme` `1.2.1`, and updated `pytest` to `9.1.1` and `ruff` to `0.16.3`.
 - Updated CI and container maintenance pins, including `actions/checkout`, `astral-sh/setup-uv`, `astral-sh/ruff-action`, `github/codeql-action`, StepSecurity Harden-Runner, Docker actions, and the Python base image.
 - Expanded offline regression coverage for discovery providers, configuration contracts, logging, output, documentation, workflow policy, and scope boundaries.
 
 ### Removed
-- Removed unused schedule-store helpers and action-yield reporting interfaces from the 5.0 development line; scheduler tests now use bulk dispatch reservations directly.
+- Removed the `restfulHarvest` console script and the `theHarvester.restfulHarvest` module. Use `harvestview`, or `python -m theHarvester.harvestview`, to start HarvestView and the REST API.
 - Removed the single-range `reverse_all_ips_in_range` Python helper. Use `reverse_ip_ranges((iprange,), callback, nameservers)`; see the 5.0 migration guide.
 - Removed API endpoint post-scan path-pattern logging, which did not contribute findings or perform further scanning.
 - Removed the unused legacy `-e`/`--dns-server` CLI option and internal field; use `--dns-resolvers` to select resolver addresses.
 - Removed the unused legacy SecurityTrails parser that stripped leading `www.` labels outside the shared hostname-scope boundary.
 - Removed the mutable runtime takeover fingerprint download and silent handwritten fallback rules.
-- Removed the inert legacy source identifiers `linkedin`, `netcraft`, `omnisint`, `sublist3r`, and `zoomeyeapi`; use the source catalog and shared factory registry for supported providers.
+- Removed the inert legacy source identifiers `linkedin`, `linkedin_links`, `netcraft`, `omnisint`, `sublist3r`, and `zoomeyeapi`; use the source catalog and shared factory registry for supported providers.
+- Removed the unavailable Venacus source and its `venacus` API key block.
 - Removed the obsolete bundled IP-range and resolver snapshots.
 - Removed the REST API's built-in SlowAPI request limiter and its launcher option without adding a replacement.
 - Removed the duplicate `chaos` source name and module; ProjectDiscovery remains available through `projectdiscovery` with the same dataset and credential.
@@ -106,6 +125,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the nonfunctional ThreatCrowd source because its service hostnames terminate at deleted AWS load balancers and return NXDOMAIN; OTX remains available through its separate adapter.
 
 ### Fixed
+- Fixed proxied POST requests so they retain the request method, body, and query parameters.
 - Kept only names of the target domain from reverse DNS lookups: `mail.notexample.com` is no longer listed for `example.com`, and names in upper case are no longer lost.
 - Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
 - Protected Windows report output from reserved device names and expanded the native home-directory prefix. Configuration files now use UTF-8 first and fall back to the system encoding if UTF-8 decoding fails.
@@ -223,7 +243,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 - Improve input sanitization and add security-focused tests ([3d7489c9](https://github.com/laramies/theHarvester/commit/3d7489c9)).
 
-[Unreleased]: https://github.com/laramies/theHarvester/compare/4.11.1...master
+[Unreleased]: https://github.com/laramies/theHarvester/compare/5.0.0...master
+[5.0.0]: https://github.com/laramies/theHarvester/compare/4.11.1...5.0.0
 [4.11.1]: https://github.com/laramies/theHarvester/compare/4.11.0...4.11.1
 [4.11.0]: https://github.com/laramies/theHarvester/compare/4.10.1...4.11.0
 [4.10.1]: https://github.com/laramies/theHarvester/compare/4.10.0...06520b40

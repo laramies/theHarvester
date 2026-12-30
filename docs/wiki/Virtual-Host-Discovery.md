@@ -75,6 +75,8 @@ For each endpoint, theHarvester makes a literal-IP context request and at least 
 
 HTTPS candidate and control requests send the same hostname in TLS SNI and the HTTP `Host` header. HTTP requests send the hostname only in `Host`. Redirects are recorded as evidence but are not followed.
 
+The HTTPS context request sends no SNI. With verification enabled, its certificate must cover the literal IP address, which most certificates do not. When the context request stops during TLS, either because the certificate has no matching IP address or because the server requires SNI, the endpoint has no literal-IP response to compare. Candidates are then compared with the unknown-host controls only. This expected TLS failure is not counted as a request error. Candidate and control requests still verify the certificate for their own hostname unless you pass `--vhost-insecure`.
+
 The sweep first turns harvested evidence and any operator override into one bounded set of comparable requests:
 
 ![Bounded virtual-host sweep](https://raw.githubusercontent.com/laramies/theHarvester/dev/docs/images/vhost-sweep-overview.svg)
@@ -99,8 +101,8 @@ The classifier returns one of three states:
 | Classification | Meaning |
 | --- | --- |
 | `default` | The candidate matches either the literal-IP context response or a stable unknown-host control. |
-| `distinct` | The candidate differs from both baselines. Body-only differences require a matching second candidate response. |
-| `indeterminate` | A baseline is unusable, the controls disagree, the candidate matches only one baseline, body evidence is incomplete, or a required confirmation did not repeat. |
+| `distinct` | The candidate differs from both baselines, or from the controls when the HTTPS context stopped during TLS. Body-only differences require a matching second candidate response. |
+| `indeterminate` | A baseline is unusable, the controls disagree, the candidate matches only one baseline, body evidence is incomplete, or a required confirmation did not repeat. An HTTPS context that stopped during TLS is unavailable rather than unusable. Any other context failure makes the result indeterminate. |
 
 Completed results retain only confirmed `distinct` observations. Default and indeterminate responses still consume budget, but they are not reported as discoveries.
 
@@ -251,7 +253,7 @@ If a hostname is distinct on two endpoints, both endpoint records stay under tha
 
 </details>
 
-The `context_*` fields contain the literal-IP response, while `control_*` contains the stable unknown-host response. A distinct candidate must differ from both. `confirmation_body_sha256` is present only when a repeated response confirmed a body-only difference. These fields let a reviewer verify the recorded `distinct_signals` without retaining every synthetic control request. The source list is empty because virtual host discovery is an action, not a passive source.
+The `context_*` fields contain the literal-IP response, while `control_*` contains the stable unknown-host response. A distinct candidate must differ from both. When the HTTPS context request stopped during TLS, `context_phase` is `tls` and the other `context_*` fields are `null`. In that case, the candidate was compared with the controls only. `confirmation_body_sha256` is present only when a repeated response confirmed a body-only difference. These fields let a reviewer verify the recorded `distinct_signals` without retaining every synthetic control request. The source list is empty because virtual host discovery is an action, not a passive source.
 
 SQLite uses the same shape without inventing another evidence concept: `results` holds one `hostname` row, `result_origins` links it to the `vhost` execution, and that result's details hold the endpoint observation array. JSONL export and API run details expose the array as native JSON. `vhost` is an action name, not a result kind.
 
@@ -277,7 +279,7 @@ Only confirmed `distinct` observations are retained. A candidate may have matche
 
 ### HTTPS results are indeterminate
 
-Certificate verification or TLS negotiation may have failed before the server returned HTTP evidence. Check whether the certificate is valid for the candidate SNI. If the assessment permits unverified TLS, rerun the bounded test with `--vhost-insecure` and keep the recorded verification state with the result.
+Certificate verification or TLS negotiation may have failed for the candidate or control requests before the server returned HTTP evidence. Check whether the certificate is valid for the candidate SNI and for the synthetic controls. Controls use random names, so verified controls usually need a wildcard certificate for the candidate's parent name. A wildcard covers only one label, so controls for deeper names also fail verification. A certificate that does not cover the bare IP address does not cause this by itself, because the sweep then compares candidates with the controls only. If the assessment permits unverified TLS, rerun the bounded test with `--vhost-insecure` and keep the recorded verification state with the result.
 
 ## Related pages
 

@@ -37,6 +37,8 @@ from .runtime import get_run_worker
 router = APIRouter(prefix='/api/v1', tags=['Runs'])
 MAX_IMPORT_BYTES = 10 * 1024 * 1024
 MAX_RUN_REQUEST_BYTES = 64 * 1024
+# Keep pagination offsets well inside SQLite's signed 64-bit integer range.
+MAX_PAGE_OFFSET = 1_000_000_000
 DEFAULT_MAX_DATABASE_IMPORT_BYTES = 1024 * 1024 * 1024
 
 
@@ -49,6 +51,19 @@ def canonical_run_sources(sources: list[str]) -> list[str]:
             detail=f'Unsupported sources: {", ".join(sorted(unsupported_sources))}',
         )
     return [get_source_spec(source).name for source in selected_sources]
+
+
+def canonical_run_request(run_request: RunRequest) -> RunRequest:
+    """Resolve source selectors, then validate the request the worker will actually execute."""
+    data = run_request.model_dump()
+    data['sources'] = canonical_run_sources(run_request.sources)
+    try:
+        return RunRequest.model_validate(data)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=error.errors(include_url=False, include_context=False),
+        ) from error
 
 
 def _remove_database_export(path: Path) -> None:
@@ -85,7 +100,10 @@ async def _stream_limited_body(request: Request, path: Path, limit: int, detail:
 async def list_runs(
     _api_key: Annotated[str, Depends(get_api_key)],
     limit: Annotated[int, Query(ge=1, le=500, description='Maximum run summaries to return.')] = 100,
-    offset: Annotated[int, Query(ge=0, description='Number of newer run summaries to skip.')] = 0,
+    offset: Annotated[
+        int,
+        Query(ge=0, le=MAX_PAGE_OFFSET, description='Number of newer run summaries to skip.'),
+    ] = 0,
 ) -> list[RunSummary]:
     return [RunSummary.model_validate(run) for run in await RunStore().list_runs(limit=limit, offset=offset)]
 
@@ -148,7 +166,7 @@ async def create_run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=error.errors(include_url=False, include_context=False),
         ) from error
-    run_request.sources = canonical_run_sources(run_request.sources)
+    run_request = canonical_run_request(run_request)
     if not worker.enabled:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

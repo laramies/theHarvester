@@ -143,7 +143,7 @@ A declared class of normalized result that a source can contribute to consolidat
 _Avoid_: Guaranteed result, module return type, source category
 
 **Capability selection**:
-An operator request to run sources that declare one or more selected source capabilities. Multiple capabilities form a union, explicit source selection remains available, and capability selection does not filter fields returned by a selected source.
+An operator request to run the P0 passive sources that declare one or more selected source capabilities. P1 and P2 sources must be named explicitly. Multiple capabilities form a union, explicit source selection remains available, and capability selection does not filter fields returned by a selected source.
 _Avoid_: Result filter, backend category, capability intersection
 
 **Source family**:

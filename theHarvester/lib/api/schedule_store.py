@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import (
     CheckConstraint,
     Column,
@@ -33,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from theHarvester.lib.database import sqlite_engine
 
 from .run_artifacts import RunPaths, ensure_private_directory
+from .run_models import RunRequest
 from .schedule_models import (
     DispatchState,
     ScheduleCreate,
@@ -191,6 +193,32 @@ def _row_count(result: Any) -> int:
     return int(result.rowcount)
 
 
+MAX_VALIDATION_ERROR_DETAILS = 3
+_RUN_TEMPLATE = TypeAdapter(RunRequest)
+_TIMING = TypeAdapter(ScheduleTiming)
+
+
+def _stored_object(label: str, text: str) -> tuple[dict[str, Any], str | None]:
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return {}, f'{label}: stored JSON is unreadable'
+    if not isinstance(value, dict):
+        return {}, f'{label}: stored JSON is not an object'
+    return value, None
+
+
+def _validation_problem(label: str, error: ValidationError) -> str:
+    details = error.errors(include_url=False, include_context=False, include_input=False)
+    problems = [
+        f'{".".join([label, *(str(part) for part in detail["loc"])])}: {detail["msg"]}'
+        for detail in details[:MAX_VALIDATION_ERROR_DETAILS]
+    ]
+    if len(details) > MAX_VALIDATION_ERROR_DETAILS:
+        problems.append(f'{len(details) - MAX_VALIDATION_ERROR_DETAILS} more')
+    return '; '.join(problems)
+
+
 class ScheduleStore:
     """Persist scheduler control-plane state separately from portable run evidence."""
 
@@ -210,26 +238,42 @@ class ScheduleStore:
 
     @staticmethod
     def _response(row: RowMapping) -> ScheduleResponse:
-        timing = ScheduleTiming.model_validate_json(row['timing_json'])
+        """Project one stored row without letting a template that no longer validates break its readers."""
+        stored_run, run_problem = _stored_object('run', row['run_json'])
+        stored_timing, timing_problem = _stored_object('timing', row['timing_json'])
+        problems = [problem for problem in (run_problem, timing_problem) if problem is not None]
+        run: RunRequest | dict[str, Any] = stored_run
+        timing: ScheduleTiming | dict[str, Any] = stored_timing
+        if run_problem is None:
+            try:
+                run = _RUN_TEMPLATE.validate_python(stored_run)
+            except ValidationError as error:
+                problems.append(_validation_problem('run', error))
+        if timing_problem is None:
+            try:
+                timing = _TIMING.validate_python(stored_timing)
+            except ValidationError as error:
+                problems.append(_validation_problem('timing', error))
         next_run_at = row['next_run_at']
+        upcoming: list[str] = []
+        if not problems and isinstance(timing, ScheduleTiming) and next_run_at:
+            upcoming = [utc_iso(occurrence) for occurrence in timing.upcoming_occurrences(parse_utc(next_run_at))]
         return ScheduleResponse.model_validate(
             {
                 'schedule_id': row['schedule_id'],
                 'name': row['name'],
                 'targets': json.loads(row['targets_json']),
-                'run': json.loads(row['run_json']),
+                'run': run,
                 'timing': timing,
                 'enabled': bool(row['enabled']),
                 'overlap_policy': row['overlap_policy'],
                 'created_at': row['created_at'],
                 'updated_at': row['updated_at'],
                 'next_run_at': next_run_at,
-                'upcoming_occurrences': [
-                    utc_iso(occurrence)
-                    for occurrence in timing.upcoming_occurrences(parse_utc(next_run_at) if next_run_at else None)
-                ],
+                'upcoming_occurrences': upcoming,
                 'last_run_at': row['last_run_at'],
                 'last_error': row['last_error'],
+                'validation_error': '; '.join(problems) if problems else None,
             }
         )
 
@@ -328,9 +372,10 @@ class ScheduleStore:
             return None
         now = utc_now_datetime()
         if enabled:
-            first_due_at = existing.timing.first_due_at()
+            _run, timing = existing.valid_template()
+            first_due_at = timing.first_due_at()
             if (
-                existing.timing.frequency == 'once'
+                timing.frequency == 'once'
                 and existing.last_run_at is not None
                 and first_due_at <= parse_utc(existing.last_run_at)
             ):
@@ -338,7 +383,7 @@ class ScheduleStore:
             elif existing.last_run_at is None:
                 next_run_at = utc_iso(first_due_at)
             else:
-                next_value = existing.timing.next_after(now - timedelta(microseconds=1))
+                next_value = timing.next_after(now - timedelta(microseconds=1))
                 next_run_at = utc_iso(next_value) if next_value is not None else None
         else:
             next_run_at = None
@@ -488,6 +533,27 @@ class ScheduleStore:
                 return _row_count(result) > 0
         except SQLAlchemyError as store_error:
             raise ScheduleStoreError('Could not defer schedule claim') from store_error
+
+    async def pause_invalid_claim(self, schedule_id: str, owner_id: str, *, error: str) -> bool:
+        """Pause a claimed schedule whose stored template no longer validates until it is replaced."""
+        try:
+            async with self._session() as session:
+                result = await session.execute(
+                    update(_SCHEDULES)
+                    .where(_SCHEDULES.c.schedule_id == schedule_id, _SCHEDULES.c.claim_owner == owner_id)
+                    .values(
+                        enabled=0,
+                        next_run_at=None,
+                        last_error=error,
+                        updated_at=utc_iso(utc_now_datetime()),
+                        claim_owner=None,
+                        claim_until=None,
+                    )
+                )
+                await session.commit()
+                return _row_count(result) > 0
+        except SQLAlchemyError as store_error:
+            raise ScheduleStoreError('Could not pause invalid schedule') from store_error
 
     async def reserve_dispatches(
         self,

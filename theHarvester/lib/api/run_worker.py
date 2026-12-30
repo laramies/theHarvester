@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 import signal
@@ -21,6 +22,9 @@ ProcessFactory = Callable[[str, Path, Path], Awaitable[asyncio.subprocess.Proces
 RunStoreFactory = Callable[[], RunStore]
 EnabledCheck = Callable[[], bool]
 _LOGGER = logging.getLogger(__name__)
+WORKER_RETRY_SECONDS = 0.5
+# Stay well below the run store's 30-second lease timeout so a retrying worker keeps its lease.
+WORKER_MAX_RETRY_SECONDS = 10.0
 
 
 def _log_task_failure(task: asyncio.Task[None]) -> None:
@@ -354,24 +358,58 @@ class RunWorker:
         finally:
             self._process_groups.pop(process, None)
 
-    async def _worker_loop(self, session: _WorkerSession) -> None:
-        while not session.stop_event.is_set():
-            if not await session.store.heartbeat_worker_lease(session.owner_id):
+    async def _fail_after_worker_error(self, store: RunStore, run_id: str, error: Exception) -> None:
+        """Terminalize a claimed run whose execution bookkeeping raised, so it does not stay running."""
+        try:
+            current = await store.lifecycle.get(run_id)
+            if current is None or current['status'] not in {'running', 'cancelling'}:
                 return
-            run = await session.store.claim_next()
-            if run is not None:
+            await store.fail(
+                run_id,
+                f'Worker failed while executing the run: {type(error).__name__}',
+                '',
+                cancelled=current['status'] == 'cancelling',
+            )
+        except Exception:
+            _LOGGER.exception('Could not record the worker failure for run %s', run_id)
+
+    async def _worker_iteration(self, session: _WorkerSession) -> bool:
+        """Run one claim cycle; return False when this worker no longer owns the lease."""
+        if not await session.store.heartbeat_worker_lease(session.owner_id):
+            return False
+        run = await session.store.claim_next()
+        if run is not None:
+            try:
                 await self.execute_claimed(
                     session.store,
                     run,
                     session.owner_id,
                     stop_event=session.stop_event,
                 )
-                continue
-            session.wakeup_event.clear()
+            except Exception as error:
+                await self._fail_after_worker_error(session.store, str(run['run_id']), error)
+                raise
+            return True
+        session.wakeup_event.clear()
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(session.wakeup_event.wait(), timeout=0.5)
+        return True
+
+    async def _worker_loop(self, session: _WorkerSession) -> None:
+        consecutive_failures = 0
+        while not session.stop_event.is_set():
             try:
-                await asyncio.wait_for(session.wakeup_event.wait(), timeout=0.5)
-            except TimeoutError:
-                continue
+                if not await self._worker_iteration(session):
+                    return
+            except Exception:
+                # One failing run or store call must not stop the queue; the lease heartbeat proves ownership on retry.
+                consecutive_failures += 1
+                delay = min(WORKER_MAX_RETRY_SECONDS, WORKER_RETRY_SECONDS * 2 ** min(consecutive_failures - 1, 8))
+                _LOGGER.exception('Run worker iteration failed; retrying in %.1f seconds', delay)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(session.stop_event.wait(), timeout=delay)
+            else:
+                consecutive_failures = 0
 
     async def _supervise_worker(self, session: _WorkerSession) -> None:
         while not session.stop_event.is_set():

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 from collections import Counter, defaultdict
+from dataclasses import replace
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
 from uuid import UUID, uuid4
@@ -158,7 +159,18 @@ def _completed_result(
             for name in action_names
         )
     )
+    # Recorded executions decide the outcome, but they cannot prove completeness on
+    # their own: a stopped run's checkpoint lists only the executions that finished
+    # and marks itself partial. Keep an explicit incomplete status so it is never
+    # reported as complete.
+    raw_evidence_status = evidence.get('status')
     execution_status_is_authoritative = bool(completed_sources or action_names)
+    evidence_status = (
+        cast('EvidenceStatus', str(raw_evidence_status))
+        if raw_evidence_status is not None
+        and (not execution_status_is_authoritative or raw_evidence_status in {'partial', 'failed'})
+        else None
+    )
     return CompletedResult.finish(
         run_id=run_id,
         target=str(evidence['target']),
@@ -173,11 +185,7 @@ def _completed_result(
         asn_attributions=asn_attributions,
         shodan_hosts=shodan_hosts,
         takeover_outcomes=takeover_outcomes,
-        evidence_status=(
-            cast('EvidenceStatus', str(evidence['status']))
-            if evidence.get('status') is not None and not execution_status_is_authoritative
-            else None
-        ),
+        evidence_status=evidence_status,
     )
 
 
@@ -357,11 +365,21 @@ class RunStore:
                     yield summary
                 offset += len(batch)
 
+        async def load_source_run(summary: dict[str, object]) -> CompletedResult:
+            completed = await source.load_run(UUID(str(summary['run_id'])))
+            # Apply the same target rule as JSONL import so every imported lifecycle
+            # run has a target that comparisons and reports can normalize.
+            try:
+                target = normalize_enumeration_target(completed.target)
+            except ValueError as error:
+                raise ValueError(f'Run {completed.run_id} has an invalid target: {error}') from error
+            return completed if target == completed.target else replace(completed, target=target)
+
         try:
             await source.validate_import_database()
             await source.initialize()
             async for summary in source_summaries():
-                completed = await source.load_run(UUID(str(summary['run_id'])))
+                completed = await load_source_run(summary)
                 run_id = str(completed.run_id)
                 record = await self.lifecycle.get(run_id)
                 existing = None
@@ -381,7 +399,7 @@ class RunStore:
                     reuse_evidence_ids.add(run_id)
 
             async for summary in source_summaries():
-                completed = await source.load_run(UUID(str(summary['run_id'])))
+                completed = await load_source_run(summary)
                 run_id = str(completed.run_id)
                 if run_id in skipped_run_ids:
                     continue

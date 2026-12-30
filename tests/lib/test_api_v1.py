@@ -645,7 +645,7 @@ def test_api_rejects_screenshot_capture_in_proxy_mode() -> None:
 
 @pytest.mark.parametrize(
     ('evidence_status', 'execution_status'),
-    [('complete', 'failed'), ('partial', 'completed')],
+    [('complete', 'failed'), ('failed', 'completed')],
 )
 def test_api_rejects_evidence_status_that_disagrees_with_executions(
     tmp_path,
@@ -1364,6 +1364,53 @@ def test_api_jsonl_round_trip_preserves_grouped_virtual_host_observations(tmp_pa
     assert json.loads(exported.text.splitlines()[1]) == expected
     assert reimported.status_code == 201
     assert reimported.json()['results'] == [expected]
+
+
+def test_api_jsonl_round_trip_accepts_https_context_that_stopped_at_tls(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    headers = {'X-API-Key': 'test-key'}
+    observation = {
+        **_vhost_observation('https://192.0.2.8:443/'),
+        'context_phase': 'tls',
+        'context_status': None,
+        'context_location': None,
+        'context_body_sha256': None,
+        'context_body_size': None,
+        'context_body_truncated': None,
+    }
+    payload = _jsonl_result(
+        finding_type='hostname',
+        value='admin.example.test',
+        finding_fields={'actions': ['vhost'], 'observations': [observation]},
+        summary_fields={
+            'action_executions': [
+                {
+                    'action': 'vhost',
+                    'status': 'completed',
+                    'duration_ms': 1,
+                    'result_count': 1,
+                    'error_type': None,
+                    'stop_reason': None,
+                }
+            ]
+        },
+    )
+
+    with TestClient(api.app, client=('127.0.0.18', 50000)) as client:
+        imported = client.post('/api/v1/runs/import', params={'filename': 'vhost-tls.jsonl'}, headers=headers, content=payload)
+        run_id = imported.json()['run_id']
+        detail = client.get(f'/api/v1/runs/{run_id}', headers=headers)
+        exported = client.get(f'/api/v1/runs/{run_id}/export', headers=headers)
+
+    assert imported.status_code == 201
+    assert imported.json()['results'][0]['observations'] == [observation]
+    assert detail.status_code == 200
+    assert detail.json()['results'][0]['observations'] == [observation]
+    assert json.loads(exported.text.splitlines()[1])['observations'] == [observation]
 
 
 def test_api_jsonl_round_trip_preserves_structured_network_evidence(tmp_path, monkeypatch) -> None:
@@ -2191,3 +2238,96 @@ def test_api_refuses_to_export_before_evidence_exists(tmp_path, monkeypatch) -> 
 
     assert response.status_code == 409
     assert response.json()['detail'] == 'No run evidence is available to export'
+
+
+@pytest.mark.parametrize(
+    'payload',
+    [
+        {'target': 'example.test', 'sources': [',']},
+        {'target': 'example.test', 'sources': [' '], 'vhost': True},
+    ],
+    ids=['empty-selection', 'vhost-without-source'],
+)
+def test_run_submission_validates_the_resolved_source_selection_before_storing(
+    tmp_path,
+    monkeypatch,
+    payload: dict[str, object],
+) -> None:
+    from tests.runtime_helpers import static_runtime
+    from theHarvester.lib.api.api import create_app
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    runtime = static_runtime(enabled=True, available=True)
+    headers = {'X-API-Key': 'test-key'}
+
+    with TestClient(create_app(runtime_factory=lambda: runtime)) as client:
+        response = client.post('/api/v1/runs', headers=headers, json=payload)
+        listed = client.get('/api/v1/runs', headers=headers)
+
+    assert response.status_code == 422
+    assert listed.status_code == 200
+    assert listed.json() == []
+    assert runtime.worker.wake_count == 0
+
+
+def test_run_submission_stores_the_canonical_source_selection(tmp_path, monkeypatch) -> None:
+    from tests.runtime_helpers import static_runtime
+    from theHarvester.lib.api.api import create_app
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    runtime = static_runtime(enabled=True, available=True)
+    headers = {'X-API-Key': 'test-key'}
+
+    with TestClient(create_app(runtime_factory=lambda: runtime)) as client:
+        created = client.post('/api/v1/runs', headers=headers, json={'target': 'example.test', 'sources': ['CRTSH, crtsh']})
+        detail = client.get(f'/api/v1/runs/{created.json()["run_id"]}', headers=headers)
+
+    assert created.status_code == 201
+    assert detail.status_code == 200
+    assert detail.json()['sources'] == ['crtsh']
+    assert detail.json()['request']['sources'] == ['crtsh']
+
+
+def test_run_listing_rejects_offsets_beyond_the_page_bound(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+    from theHarvester.lib.api.runs import MAX_PAGE_OFFSET
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+    headers = {'X-API-Key': 'test-key'}
+
+    with TestClient(api.app) as client:
+        largest = client.get('/api/v1/runs', headers=headers, params={'offset': MAX_PAGE_OFFSET})
+        overflow = client.get('/api/v1/runs', headers=headers, params={'offset': 10**20})
+
+    assert largest.status_code == 200
+    assert largest.json() == []
+    assert overflow.status_code == 422
+
+
+def test_api_key_checks_reject_non_ascii_credentials_without_server_errors(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+    from theHarvester.lib.api.auth import API_KEY_COOKIE_NAME, browser_session_token
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+    non_ascii = 'caf\xe9'.encode('latin-1')
+    session_cookie = f'{API_KEY_COOKIE_NAME}={browser_session_token("test-key")}'.encode('ascii')
+
+    with TestClient(api.app, raise_server_exceptions=False) as client:
+        header_response = client.get('/api/v1/runs', headers={'X-API-Key': non_ascii})
+        cookie_response = client.get('/api/v1/runs', headers={'Cookie': f'{API_KEY_COOKIE_NAME}='.encode() + non_ascii})
+        origin_response = client.post(
+            '/api/v1/runs/missing/cancel',
+            headers={'Cookie': session_cookie, 'Origin': b'http://' + non_ascii},
+        )
+
+    assert header_response.status_code == 401
+    assert cookie_response.status_code == 401
+    assert origin_response.status_code == 403
