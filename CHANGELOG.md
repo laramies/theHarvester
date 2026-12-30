@@ -125,6 +125,7 @@ Version 5.0.0 contains breaking changes. Read [Moving from 4.11 to 5.0](docs/wik
 - Removed the nonfunctional ThreatCrowd source because its service hostnames terminate at deleted AWS load balancers and return NXDOMAIN; OTX remains available through its separate adapter.
 
 ### Fixed
+- `bin/theHarvester` and `bin/harvestview` now run the checkout they live in. They use the checkout's `.venv` interpreter when present, instead of importing a system-installed theHarvester package such as a distribution's 4.11.1.
 - Fixed proxied POST requests so they retain the request method, body, and query parameters.
 - Kept only names of the target domain from reverse DNS lookups: `mail.notexample.com` is no longer listed for `example.com`, and names in upper case are no longer lost.
 - Closed the portable SQLite export before serving or deleting it so Windows can release the temporary file.
