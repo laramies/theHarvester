@@ -1,14 +1,17 @@
 import asyncio
 import base64
 import contextlib
-from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
+from aiohttp import web
 
 from theHarvester.discovery import searchhunterhow
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.lib.core import FetcherResponse
+
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator
 
 
 @pytest.mark.provider_contract('hunterhow')
@@ -71,6 +74,7 @@ async def test_process_paginates_to_limit_and_keeps_scoped_hostnames(monkeypatch
     assert all(call['session'] is session for call in calls)
     assert all(call['url'] == 'https://api.hunter.how/search' for call in calls)
     assert all(call['include_metadata'] is True for call in calls)
+    assert all(call['json'] is True for call in calls)
     assert delays == [2.0]
     assert report is None
     assert session_exited is True
@@ -204,3 +208,43 @@ async def test_cancellation_closes_provider_session(monkeypatch: pytest.MonkeyPa
     with pytest.raises(asyncio.CancelledError, match='operator-stop'):
         await searchhunterhow.SearchHunterHow('example.com', limit=10).process()
     assert session_exited is True
+
+
+@pytest.mark.asyncio
+async def test_real_fetcher_decodes_json_and_keeps_page_size_constant(
+    monkeypatch: pytest.MonkeyPatch,
+    unused_tcp_port: int,
+) -> None:
+    """Exercise the shared fetcher's decoding and the provider's page-number offsets."""
+    monkeypatch.setattr(searchhunterhow.Core, 'hunterhow_key', staticmethod(lambda: 'test-key'))
+    rows = [{'domain': f'host{index}.example.com'} for index in range(1500)]
+    requests: list[tuple[int, int]] = []
+
+    async def search(request: web.Request) -> web.Response:
+        page = int(request.query['page'])
+        page_size = int(request.query['page_size'])
+        requests.append((page, page_size))
+        offset = (page - 1) * page_size
+        body = {'code': 200, 'data': {'total': len(rows), 'list': rows[offset : offset + page_size]}}
+        return web.json_response(body)
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    app = web.Application()
+    app.router.add_get('/search', search)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', unused_tcp_port).start()
+        monkeypatch.setattr(searchhunterhow.SearchHunterHow, 'SEARCH_URL', f'http://127.0.0.1:{unused_tcp_port}/search')
+        monkeypatch.setattr(searchhunterhow.asyncio, 'sleep', no_sleep)
+        search = searchhunterhow.SearchHunterHow('example.com', limit=1050)
+
+        report = await search.process()
+    finally:
+        await runner.cleanup()
+
+    assert report is None
+    assert requests == [(1, 1000), (2, 1000)]
+    assert await search.get_hostnames() == {f'host{index}.example.com' for index in range(1050)}

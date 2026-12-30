@@ -125,6 +125,36 @@ def test_harvestview_exposes_local_schedule_page_and_assets(tmp_path, monkeypatc
     assert remote.status_code == 403
 
 
+def test_schedule_editor_keeps_unlisted_sources_and_confirms_their_activity(tmp_path, monkeypatch) -> None:
+    from theHarvester.lib.api import api
+
+    monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-key')
+    monkeypatch.setenv('THEHARVESTER_RUN_DB', str(tmp_path / 'runs.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_SCHEDULE_DB', str(tmp_path / 'schedules.sqlite'))
+    monkeypatch.setenv('THEHARVESTER_RUN_WORKER', 'disabled')
+    monkeypatch.setenv('THEHARVESTER_SCHEDULER', 'disabled')
+
+    with TestClient(api.app, base_url='http://127.0.0.1', client=('127.0.0.1', 50000)) as client:
+        schedules = client.get('/schedules')
+        script = client.get('/static/harvestview/schedules.js')
+
+    assert schedules.status_code == 200
+    assert 'id="preserved-sources" class="preserved-sources" aria-live="polite" hidden' in schedules.text
+    assert script.status_code == 200
+    # Edits keep every saved source the P0-only grid cannot show, not only sources missing from the catalog.
+    assert '!knownSources.has(source)' not in script.text
+    assert "elements.sourceGrid.querySelectorAll('input[data-source]')" in script.text
+    assert 'const sources = passiveTemplateSources();' in script.text
+    assert 'Also kept from the saved template:' in script.text
+    # The authorization prompt and its enforcement both count P1/P2 catalog sources as well as action flags.
+    assert "const AUTHORIZATION_ACTIVITIES = new Set(['P1', 'P2']);" in script.text
+    assert '|| (run.sources || []).some((source) => AUTHORIZATION_ACTIVITIES.has(sourceActivity(source)));' in script.text
+    assert ': cloneNeedsAuthorization(selectedRun);' in script.text
+    assert 'if (cloneNeedsAuthorization(detail)) {' in script.text
+    assert '? runNeedsAuthorization(editedPassiveRun())' in script.text
+    assert 'if (runNeedsAuthorization(detail.request) &&' not in script.text
+
+
 def test_harvestview_has_an_operator_readable_shodan_host_route(tmp_path, monkeypatch) -> None:
     from theHarvester.lib.api import api
 

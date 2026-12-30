@@ -52,6 +52,8 @@ There are no provider-specific routes. Sources such as `builtwith`, `haveibeenpw
 
 The versioned API is asynchronous by design. A successful submission returns a durable run record instead of waiting for every provider and action to finish.
 
+List routes accept an `offset` from 0 through 1,000,000,000. Run and schedule submissions resolve source names and capability selectors before validation, so a selection that resolves to no work is rejected with `422` and nothing is stored.
+
 ## Authentication
 
 Every `/api/v1/*` route requires the configured key in `X-API-Key`:
@@ -73,6 +75,10 @@ HarvestView schedules persist an authorized target inventory, one validated run 
 Daily, weekly, and monthly recurrences preserve local wall-clock time in the selected IANA timezone across daylight-saving changes. A monthly day that does not exist falls on that month’s final day. Hourly recurrences use elapsed UTC hours. After downtime, one due occurrence is dispatched and the recurrence advances to the next future time instead of replaying every missed interval.
 
 Schedule responses include the next five derived `upcoming_occurrences`. HarvestView displays those occurrences on each schedule card and can edit future schedule settings through the existing replacement route without deleting submitted runs or dispatch history.
+
+`timing.start_at` requires an explicit UTC offset and must fall on or after `1970-01-01T00:00:00Z` and before `3000-01-01T00:00:00Z`; other values are rejected with `422`.
+
+A stored schedule whose run template or timing no longer validates, for example after an upgrade tightens a field, is still listed. Its response sets `validation_error`, returns the stored `run` and `timing` as saved, and lists no upcoming occurrences. When it falls due, the scheduler pauses it and records the reason in `last_error` instead of dispatching it; other schedules keep running. `resume` and `run-now` return `409` for such a schedule until it is replaced with `PUT` or deleted.
 
 Network activity: schedule management is local. A due occurrence performs only the provider, DNS, or direct activity explicitly stored in its run template. P1 and P2 activity still requires explicit operator authorization for every listed target.
 
@@ -256,6 +262,7 @@ Before importing SQLite:
 - Close the source process or checkpoint its WAL.
 - Expect the server to check the SQLite header, integrity, schema, and each completed run before copying it.
 - Original run IDs are preserved. Exact duplicates are skipped; a reused ID with different evidence is rejected.
+- Run targets are normalized as in JSONL import. If any run's target is invalid, the whole file is rejected with `400`.
 - Screenshot metadata is imported, but screenshot files must be copied separately.
 - The default upload ceiling is 1 GiB. Change it with `THEHARVESTER_MAX_DATABASE_IMPORT_BYTES`.
 

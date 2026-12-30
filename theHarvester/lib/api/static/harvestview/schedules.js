@@ -13,6 +13,8 @@ const state = {
 const elements = {};
 const ACTIVE_FLAGS = ['dns_brute', 'dns_resolve', 'dns_lookup', 'routeviews', 'shodan', 'screenshot', 'takeover', 'api_scan'];
 const AUTHORIZATION_FLAGS = new Set(['dns_brute', 'dns_resolve', 'dns_lookup', 'screenshot', 'takeover', 'api_scan']);
+const AUTHORIZATION_ACTIVITIES = new Set(['P1', 'P2']);
+const ACTIVITY_LABELS = {P0: 'P0 passive', P1: 'P1 DNS interaction', P2: 'P2 direct interaction'};
 
 function byId(id) {
   return document.getElementById(id);
@@ -251,6 +253,42 @@ function renderSources() {
   elements.sourceReadiness.textContent = `${readyCount} of ${passive.length} passive sources are ready.`;
 }
 
+function sourceActivity(name) {
+  const key = String(name).toLowerCase();
+  return state.sources.find((source) => source.name.toLowerCase() === key)?.activity || null;
+}
+
+function selectedGridSources() {
+  return [...elements.sourceGrid.querySelectorAll('input[data-source]:checked')].map((input) => input.value);
+}
+
+// The grid offers only P0 sources. Every saved source without a grid checkbox (P1, P2, or no longer
+// catalogued) must survive an edit unchanged instead of being dropped from future scheduled runs.
+function preservedTemplateSources() {
+  const rendered = new Set([...elements.sourceGrid.querySelectorAll('input[data-source]')].map((input) => input.value));
+  return (state.editingSchedule?.run?.sources || []).filter((source) => !rendered.has(source));
+}
+
+function passiveTemplateSources() {
+  return [...new Set([...preservedTemplateSources(), ...selectedGridSources()])];
+}
+
+function renderPreservedSources() {
+  const preserved = preservedTemplateSources();
+  elements.preservedSources.hidden = preserved.length === 0;
+  if (preserved.length === 0) {
+    elements.preservedSources.textContent = '';
+    return;
+  }
+  const described = preserved.map((source) => {
+    const activity = sourceActivity(source);
+    return `${source} (${ACTIVITY_LABELS[activity] || 'not in the source catalog'})`;
+  });
+  elements.preservedSources.textContent = `Also kept from the saved template: ${described.join(', ')}. `
+    + 'These sources are not listed above, and saving keeps them in every scheduled run. '
+    + 'To remove them, create a replacement schedule without them.';
+}
+
 function renderRuns() {
   elements.templateRun.innerHTML = '<option value="">Choose a run</option>';
   for (const run of state.runs.filter((item) => item.origin === 'local')) {
@@ -349,6 +387,7 @@ function updateTemplatePanels() {
   const mode = document.querySelector('input[name="template-mode"]:checked').value;
   elements.cloneTemplatePanel.hidden = mode !== 'clone';
   elements.passiveTemplatePanel.hidden = mode !== 'passive';
+  renderPreservedSources();
   updateAuthorization();
 }
 
@@ -374,19 +413,41 @@ function selectedFlags() {
   return Object.fromEntries(ACTIVE_FLAGS.map((flag) => [flag, Boolean(document.querySelector(`[data-run-flag="${flag}"]`)?.checked)]));
 }
 
+function activitiesNeedAuthorization(activities) {
+  return Array.isArray(activities) && activities.some((activity) => AUTHORIZATION_ACTIVITIES.has(activity));
+}
+
+// Display and enforcement share this check: P1/P2 action flags and P1/P2 catalog sources both
+// require the operator to confirm authorization for every scheduled target.
 function runNeedsAuthorization(run) {
   return [...AUTHORIZATION_FLAGS].some((flag) => Boolean(run[flag]))
     || Number(run.dns_recursive_depth || 0) > 0
-    || Boolean(run.vhost || run.vhost_endpoint || run.vhost_candidates?.length);
+    || Boolean(run.vhost || run.vhost_endpoint || run.vhost_candidates?.length)
+    || (run.sources || []).some((source) => AUTHORIZATION_ACTIVITIES.has(sourceActivity(source)));
+}
+
+function cloneNeedsAuthorization(run) {
+  return Boolean(run) && (activitiesNeedAuthorization(run.activities) || runNeedsAuthorization(run.request || run));
+}
+
+function editedPassiveRun() {
+  return {...(state.editingSchedule?.run || {}), ...selectedFlags(), sources: passiveTemplateSources()};
+}
+
+function requireAuthorization(message) {
+  if (elements.authorizationConfirmation.checked) {
+    return;
+  }
+  elements.authorizationRow.hidden = false;
+  throw new Error(message);
 }
 
 function updateAuthorization() {
   const mode = document.querySelector('input[name="template-mode"]:checked').value;
   const selectedRun = state.runs.find((run) => run.run_id === elements.templateRun.value);
-  const editedRun = {...(state.editingSchedule?.run || {}), ...selectedFlags()};
   const requiresAuthorization = mode === 'passive'
-    ? runNeedsAuthorization(editedRun)
-    : selectedRun?.activities?.some((activity) => activity === 'P1' || activity === 'P2') || false;
+    ? runNeedsAuthorization(editedPassiveRun())
+    : cloneNeedsAuthorization(selectedRun);
   elements.authorizationRow.hidden = !requiresAuthorization;
   if (!requiresAuthorization) {
     elements.authorizationConfirmation.checked = false;
@@ -421,17 +482,14 @@ async function buildRunTemplate(targets) {
     if (!detail.request || !Array.isArray(detail.request.sources)) {
       throw new Error('The selected record is not a reusable local run.');
     }
-    if (runNeedsAuthorization(detail.request) && !elements.authorizationConfirmation.checked) {
-      throw new Error('Confirm authorization for the cloned DNS or direct-interaction activity.');
+    if (cloneNeedsAuthorization(detail)) {
+      requireAuthorization('Confirm authorization for the cloned DNS or direct-interaction activity.');
     }
     return {...detail.request, target: targets[0]};
   }
 
   const existingRun = state.editingSchedule?.run || {};
-  const knownSources = new Set(state.sources.map((source) => source.name));
-  const preservedSources = (existingRun.sources || []).filter((source) => !knownSources.has(source));
-  const selectedSources = [...elements.sourceGrid.querySelectorAll('input:checked')].map((input) => input.value);
-  const sources = [...preservedSources, ...selectedSources];
+  const sources = passiveTemplateSources();
   const flags = selectedFlags();
   if (!state.editingSchedule && sources.length === 0 && !Object.values(flags).some(Boolean)) {
     throw new Error('Select at least one passive source or optional action.');
@@ -447,8 +505,8 @@ async function buildRunTemplate(targets) {
     deadline_seconds: deadline ? Number(deadline) : null,
     ...flags,
   };
-  if (runNeedsAuthorization(run) && !elements.authorizationConfirmation.checked) {
-    throw new Error('Confirm authorization for the selected DNS or direct-interaction activity.');
+  if (runNeedsAuthorization(run)) {
+    requireAuthorization('Confirm authorization for the selected DNS or direct-interaction activity.');
   }
   return run;
 }
@@ -689,6 +747,7 @@ async function loadInitialData() {
     if (selectedTemplateRun && elements.templateRun.querySelector(`option[value="${CSS.escape(selectedTemplateRun)}"]`)) {
       elements.templateRun.value = selectedTemplateRun;
     }
+    updateTemplatePanels();
     renderSchedules();
     renderHealth();
     setScheduleAvailability(true);
@@ -716,6 +775,7 @@ function initializeElements() {
     templateRun: byId('template-run'),
     sourceGrid: byId('source-grid'),
     sourceReadiness: byId('source-readiness'),
+    preservedSources: byId('preserved-sources'),
     frequency: byId('schedule-frequency'),
     start: byId('schedule-start'),
     timezone: byId('schedule-timezone'),
@@ -756,11 +816,14 @@ function bindEvents() {
   elements.templateRun.addEventListener('change', updateAuthorization);
   document.querySelectorAll('input[name="template-mode"]').forEach((input) => input.addEventListener('change', updateTemplatePanels));
   document.querySelectorAll('[data-run-flag]').forEach((input) => input.addEventListener('change', updateAuthorization));
+  elements.sourceGrid.addEventListener('change', updateAuthorization);
   byId('select-ready-passive').addEventListener('click', () => {
     elements.sourceGrid.querySelectorAll('input:not(:disabled)').forEach((input) => { input.checked = true; });
+    updateAuthorization();
   });
   byId('clear-sources').addEventListener('click', () => {
     elements.sourceGrid.querySelectorAll('input').forEach((input) => { input.checked = false; });
+    updateAuthorization();
   });
   byId('close-dispatch-dialog').addEventListener('click', () => elements.dispatchDialog.close());
 }

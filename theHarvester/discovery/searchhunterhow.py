@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class SearchHunterHow:
+    SEARCH_URL = 'https://api.hunter.how/search'
     REQUEST_DELAY_SECONDS = 2.0
     ALL_HISTORY_START = date(1970, 1, 1)
 
@@ -31,9 +32,17 @@ class SearchHunterHow:
         self.proxy = False
 
     @staticmethod
-    def _page_size(remaining: int) -> int:
+    def _page_size(limit: int | None) -> int:
+        """Return one page size for the whole conversation.
+
+        Hunter.how pages by number, so the offset is ``(page - 1) * page_size``.
+        Changing the size between pages would skip or repeat rows; results
+        beyond the limit are trimmed locally instead.
+        """
+        if limit is None:
+            return 1000
         for size in (10, 20, 50, 100, 1000):
-            if remaining <= size:
+            if limit <= size:
                 return size
         return 1000
 
@@ -42,6 +51,7 @@ class SearchHunterHow:
         end = datetime.now(UTC).date()
         start = self.ALL_HISTORY_START if self.limit is None else end - relativedelta(days=364)
         page = 1
+        page_size = self._page_size(self.limit)
         returned = 0
         params: dict[str, Any] = {
             'api-key': self.key,
@@ -57,15 +67,12 @@ class SearchHunterHow:
                 proxy=self.proxy,
             ) as session:
                 while self.limit is None or returned < self.limit:
-                    request_params = {
-                        **params,
-                        'page': page,
-                        'page_size': self._page_size(self.limit - returned) if self.limit is not None else 1000,
-                    }
+                    request_params = {**params, 'page': page, 'page_size': page_size}
                     response = await AsyncFetcher.fetch(
                         session=session,
-                        url='https://api.hunter.how/search',
+                        url=self.SEARCH_URL,
                         params=request_params,
+                        json=True,
                         include_metadata=True,
                     )
                     if error := provider_http_error(response):

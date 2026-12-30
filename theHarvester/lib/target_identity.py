@@ -27,7 +27,11 @@ def normalize_saved_target(value: object) -> str:
     """Normalize a saved target without rejecting legacy free text."""
     target = str(value).strip()
     if target[:2].casefold() == 'as' and target[2:].isascii() and target[2:].isdecimal():
-        return normalize_asn(target)
+        try:
+            return normalize_asn(target)
+        except ValueError:
+            # An out-of-range ASN from a legacy or imported run stays free text.
+            return target
     if '/' in target:
         try:
             return normalize_prefix(target)

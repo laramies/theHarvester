@@ -44,7 +44,7 @@ uv run theHarvester -d example.com -b crtsh,certspotter,commoncrawl
 
 Three discovery sources run at once by default. Use `-j` or `--source-workers` to change the worker count. Every selected source still runs.
 
-Run every source that can contribute subdomains:
+Run every P0 passive source that can contribute subdomains:
 
 ```bash
 uv run theHarvester -d example.com -b subdomains
@@ -56,7 +56,7 @@ Combine capability selectors, or mix them with explicit source names:
 uv run theHarvester -d example.com -b emails,urls,certspotter
 ```
 
-Capability selectors form a union and choose which sources run. They do not discard other result types returned by those sources. Available selectors are `subdomains`, `emails`, `ips`, `asns`, `urls`, `people`, and `breaches`. `-b all` runs every cataloged P0 passive source. P1 DNS and P2 direct sources require explicit selection.
+Capability selectors form a union and choose which sources run. They do not discard other result types returned by those sources. Available selectors are `subdomains`, `emails`, `ips`, `asns`, `urls`, `people`, and `breaches`, matched case-insensitively. `-b all` runs every cataloged P0 passive source, and a capability selector runs every P0 passive source with that capability. P1 DNS and P2 direct sources require explicit selection by name, for example `-b subdomains,shodan`.
 
 Pass `--limit 0` to remove the shared per-source result cap and local page ceilings. Provider quotas and runtime safeguards still apply. If a provider or safety limit stops a source after retaining results, the run keeps them and records a partial outcome with the stop reason.
 
@@ -216,7 +216,7 @@ The [REST API guide](docs/wiki/Rest-API.md) documents requests, hostname compari
 
 ## Discovery sources
 
-Select sources by name or by a capability listed below. `-b all` runs the P0 sources. P1 and P2 sources require explicit selection.
+Select sources by name or by a capability listed below. `-b all` and capability selectors run only P0 sources. P1 and P2 sources require explicit selection by name.
 
 Result types in this table always appear in this order: `subdomains`, `emails`, `ips`, `asns`, `urls`, `people`, `breaches`. A result followed by `only` means the source contributes no other result type. The `API key` column refers to provider settings in `api-keys.yaml`; some providers require more than one value. `Optional` means the source can run without a key.
 

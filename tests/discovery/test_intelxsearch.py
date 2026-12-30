@@ -1,6 +1,6 @@
+import json
 from argparse import Namespace
 from contextlib import asynccontextmanager
-import json
 from typing import Any
 
 import pytest
@@ -118,6 +118,30 @@ async def test_process_exposes_flat_normalized_in_scope_results(
     assert await search.get_urls() == ['https://portal.example.com/path']
     assert len(proxy_aware_session) == 1
     assert proxy_aware_session[0]['proxy'] is True
+
+
+@pytest.mark.asyncio
+async def test_urls_with_userinfo_are_not_retained(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = {
+        'status': 1,
+        'selectors': [
+            {'selectorvalue': 'https://alice:example-password@vpn.example.com/login'},
+            {'selectorvalue': 'http://bob@portal.example.com/'},
+            {'selectorvalue': 'https://:example-password@mail.example.com/'},
+            {'selectorvalue': 'https://www.example.com/path'},
+        ],
+    }
+    session = _Session(result)
+
+    monkeypatch.setattr(intelxsearch.Core, 'intelx_key', staticmethod(lambda: 'test-key'))
+    monkeypatch.setattr(intelxsearch.aiohttp, 'ClientSession', lambda: session)
+
+    search = intelxsearch.SearchIntelx('example.com')
+
+    assert await search.process() is None
+    assert await search.get_hostnames() == ['mail.example.com', 'portal.example.com', 'vpn.example.com', 'www.example.com']
+    assert await search.get_urls() == ['https://www.example.com/path']
+    assert await search.get_emails() == []
 
 
 @pytest.mark.asyncio

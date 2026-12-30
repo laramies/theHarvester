@@ -1,5 +1,7 @@
 import asyncio
 import ssl
+from email.errors import HeaderParseError
+from email.headerregistry import Address
 from typing import Any
 
 import aiohttp
@@ -7,6 +9,7 @@ import aiohttp
 from theHarvester.discovery.constants import MissingKey
 from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse
+from theHarvester.lib.hostnames import normalize_scoped_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
 
 
@@ -25,13 +28,25 @@ class SearchCensys:
         self.limit = limit
         self.proxy = False
 
-    @staticmethod
-    def _normalize_emails(email_address: object) -> set[str]:
+    def _normalize_emails(self, email_address: object) -> set[str]:
+        """Return certificate subject emails whose domain is inside the target boundary."""
         if isinstance(email_address, str):
-            return {email_address}
-        if isinstance(email_address, list):
-            return {email for email in email_address if isinstance(email, str)}
-        return set()
+            candidates = [email_address]
+        elif isinstance(email_address, list):
+            candidates = [email for email in email_address if isinstance(email, str)]
+        else:
+            return set()
+        emails: set[str] = set()
+        for candidate in candidates:
+            if candidate.count('@') != 1:
+                continue
+            try:
+                address = Address(addr_spec=candidate.strip().lower())
+            except HeaderParseError, ValueError:
+                continue
+            if address.username and (domain := normalize_scoped_hostname(address.domain, self.word)):
+                emails.add(f'{address.username}@{domain}')
+        return emails
 
     def _parse_hit(self, hit: object) -> bool:
         if not isinstance(hit, dict):

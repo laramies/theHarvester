@@ -80,7 +80,6 @@ def test_capabilities_and_explicit_sources_form_a_union() -> None:
 
 def test_multiple_capabilities_form_a_union() -> None:
     assert resolve_sources("asns,people") == [
-        "criminalip",
         "onyphe",
         "urlscan",
         "zoomeye",

@@ -50,8 +50,8 @@ class SearchRocketReach:
                         self.baseurl,
                         session=session,
                         headers=headers,
-                        data=data,
                         json=True,
+                        json_body=data,
                         include_metadata=True,
                     )
                     if failure := provider_http_error(response):

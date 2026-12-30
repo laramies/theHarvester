@@ -52,9 +52,9 @@ class SearchBufferover:
             except ValueError:
                 malformed = True
                 continue
-            self.totalips.add(normalized_address)
             if normalized_hostname := normalize_scoped_hostname(hostname, self.word):
                 self.totalhosts.add(normalized_hostname)
+                self.totalips.add(normalized_address)
         if malformed:
             return SourceExecutionReport('failed', 'invalid-response')
         return None

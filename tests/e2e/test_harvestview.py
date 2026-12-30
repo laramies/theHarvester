@@ -355,6 +355,108 @@ def test_schedule_clone_requires_fresh_authorization_for_active_work(
     assert updated_clone['run']['dns_recursive_depth'] == 1
 
 
+def test_schedule_clone_requires_authorization_for_direct_interaction_sources(
+    harvestview_server_url: str,
+    page: Page,
+) -> None:
+    run = {
+        'run_id': 'direct-source-template',
+        'target': 'source.example.test',
+        'status': 'completed',
+        'origin': 'local',
+        'created_at': '2026-08-19T12:00:00+00:00',
+        'started_at': '2026-08-19T12:00:00+00:00',
+        'completed_at': '2026-08-19T12:01:00+00:00',
+        'cancellation_requested_at': None,
+        'evidence_status': 'complete',
+        'result_count': 0,
+        'activities': ['P2'],
+        'sources': ['criminalip'],
+        'request': {'target': 'source.example.test', 'sources': ['criminalip']},
+        'source_executions': [],
+        'action_executions': [],
+        'results': [],
+        'screenshots': [],
+        'log': '',
+        'error': None,
+    }
+    page.route(
+        f'{harvestview_server_url}/api/v1/runs?limit=500',
+        lambda route: route.fulfill(json=[run]),
+    )
+    page.route(
+        f'{harvestview_server_url}/api/v1/runs/direct-source-template',
+        lambda route: route.fulfill(json=run),
+    )
+    page.goto(f'{harvestview_server_url}/schedules')
+
+    page.get_by_text('Clone all settings from an existing run', exact=True).click()
+    page.locator('#template-run').select_option('direct-source-template')
+    expect(page.locator('#authorization-row')).to_be_visible()
+    page.locator('#schedule-name').fill('Direct source clone')
+    page.locator('#schedule-targets').fill('example.test')
+    page.locator('#create-schedule-button').click()
+    expect(page.locator('#form-error')).to_have_text(
+        'Could not create schedule: Confirm authorization for the cloned DNS or direct-interaction activity. '
+        'Review the schedule values and try again.'
+    )
+    assert page.evaluate("fetch('/api/v1/schedules').then((response) => response.json())") == []
+
+    page.locator('#authorization-confirmation').check()
+    page.locator('#create-schedule-button').click()
+    expect(page.locator('.schedule-card').filter(has_text='Direct source clone')).to_be_visible()
+    schedules = page.evaluate("fetch('/api/v1/schedules').then((response) => response.json())")
+    assert schedules[0]['run']['sources'] == ['criminalip']
+
+
+def test_schedule_edit_keeps_dns_and_direct_interaction_sources(
+    harvestview_server_url: str,
+    page: Page,
+) -> None:
+    page.goto(f'{harvestview_server_url}/schedules')
+    expect(page.locator('#create-schedule-button')).to_be_enabled()
+    created = page.evaluate(
+        """fetch('/api/v1/schedules', {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({
+            name: 'Mixed activity inventory',
+            targets: ['example.test'],
+            run: {target: 'example.test', sources: ['crtsh', 'criminalip', 'shodanInternetDB']},
+            timing: {frequency: 'daily', start_at: '2030-01-01T09:00:00+00:00', timezone: 'UTC'},
+          }),
+        }).then((response) => response.status)"""
+    )
+    assert created == 201
+    page.locator('#refresh-button').click()
+
+    card = page.locator('.schedule-card').filter(has_text='Mixed activity inventory')
+    card.get_by_role('button', name='Edit').click()
+    expect(page.get_by_role('heading', name='Edit schedule')).to_be_visible()
+    expect(page.locator('.source-option').filter(has_text='crtsh').locator('input')).to_be_checked()
+    preserved = page.locator('#preserved-sources')
+    expect(preserved).to_be_visible()
+    expect(preserved).to_contain_text('criminalip (P2 direct interaction)')
+    expect(preserved).to_contain_text('shodanInternetDB (P1 DNS interaction)')
+    expect(page.locator('#authorization-row')).to_be_visible()
+    expect(page.locator('#authorization-confirmation')).not_to_be_checked()
+
+    page.locator('#schedule-name').fill('Mixed activity inventory renamed')
+    page.get_by_role('button', name='Save changes').click()
+    expect(page.locator('#form-error')).to_have_text(
+        'Could not save schedule: Confirm authorization for the selected DNS or direct-interaction activity. '
+        'Review the schedule values and try again.'
+    )
+    page.locator('#authorization-confirmation').check()
+    page.get_by_role('button', name='Save changes').click()
+    expect(page.locator('.schedule-card').filter(has_text='Mixed activity inventory renamed')).to_be_visible()
+    expect(preserved).to_be_hidden()
+
+    schedules = page.evaluate("fetch('/api/v1/schedules').then((response) => response.json())")
+    assert schedules[0]['name'] == 'Mixed activity inventory renamed'
+    assert set(schedules[0]['run']['sources']) == {'crtsh', 'criminalip', 'shodanInternetDB'}
+
+
 def write_jsonl_evidence(path: Path, evidence: dict[str, object]) -> None:
     results = evidence.get('results', [])
     assert isinstance(results, list)
@@ -1511,7 +1613,11 @@ def test_accepted_cancellation_is_not_reported_as_failed_when_history_refresh_fa
 def test_harvestview_can_select_sources_by_result_capability(harvestview_server_url: str, page: Page) -> None:
     page.goto(f'{harvestview_server_url}/')
     catalog = page.context.request.get(f'{harvestview_server_url}/api/v1/sources').json()
-    expected = {source['name'] for source in catalog['sources'] if source['ready'] and 'ips' in source['capabilities']}
+    expected = {
+        source['name']
+        for source in catalog['sources']
+        if source['ready'] and source['activity'] == 'P0' and 'ips' in source['capabilities']
+    }
 
     page.get_by_role('button', name='Start enumeration').first.click()
     page.get_by_role('button', name='Clear', exact=True).click()
