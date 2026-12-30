@@ -33,6 +33,14 @@ WORKDIR /app
 COPY --from=builder /opt/venv /opt/venv
 COPY --from=builder /app/LICENSE /usr/share/licenses/theharvester/LICENSE
 
+# .dockerignore keeps locally edited api-keys.yaml and proxies.yaml out of the build context,
+# so the installed package has no configuration templates. Ship empty, root-owned defaults;
+# files mounted over them or placed in ~/.theHarvester/ take precedence.
+RUN install -d -m 0755 /etc/theHarvester \
+    && printf 'apikeys: {}\n' > /etc/theHarvester/api-keys.yaml \
+    && printf 'http: []\nsocks5: []\n' > /etc/theHarvester/proxies.yaml \
+    && chmod 0644 /etc/theHarvester/api-keys.yaml /etc/theHarvester/proxies.yaml
+
 RUN groupadd --gid 10001 theharvester \
     && useradd --uid 10001 --gid 10001 --home-dir "$HOME" --shell /usr/sbin/nologin theharvester \
     && install -d -o 10001 -g 10001 -m 0700 "$HOME" "$THEHARVESTER_RUN_ARTIFACTS" \

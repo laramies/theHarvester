@@ -7,12 +7,20 @@ from typing import Self
 from theHarvester.lib.result_values import normalize_asn
 
 
+def _encodable(value: str, field: str) -> str:
+    try:
+        value.encode('utf-8')
+    except UnicodeEncodeError as error:
+        raise ValueError(f'Shodan {field} must be valid Unicode text') from error
+    return value
+
+
 def _optional_text(value: object, field: str) -> str | None:
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError(f'Shodan {field} must be a string')
-    return value.strip() or None
+    return _encodable(value.strip(), field) or None
 
 
 def _string_tuple(value: object, field: str) -> tuple[str, ...]:
@@ -20,11 +28,19 @@ def _string_tuple(value: object, field: str) -> tuple[str, ...]:
         return ()
     if not isinstance(value, list) or any(not isinstance(item, str) for item in value):
         raise ValueError(f'Shodan {field} must be an array of strings')
-    return tuple(sorted({item.strip() for item in value if item.strip()}))
+    return tuple(sorted({_encodable(item.strip(), field) for item in value if item.strip()}))
+
+
+def _hostname_label(value: str) -> str:
+    # Repeat until stable so persisted details re-normalize to themselves: 'ptr . .' -> 'ptr'.
+    normalized = value.casefold()
+    while (stripped := normalized.rstrip('.').strip()) != normalized:
+        normalized = stripped
+    return normalized
 
 
 def _hostname_tuple(value: object, field: str) -> tuple[str, ...]:
-    return tuple(sorted({item.casefold().rstrip('.') for item in _string_tuple(value, field)} - {''}))
+    return tuple(sorted({_hostname_label(item) for item in _string_tuple(value, field)} - {''}))
 
 
 @dataclass(frozen=True, slots=True)

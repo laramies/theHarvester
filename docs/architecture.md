@@ -1,6 +1,6 @@
 # theHarvester architecture
 
-These rules govern the 5.0.0 development line on `dev`. [GLOSSARY.md](../GLOSSARY.md) defines the domain terms; the source catalog, type declarations, CLI help, and OpenAPI document define exact interfaces.
+These rules govern theHarvester 5.0.0 and later development on `dev`. [GLOSSARY.md](../GLOSSARY.md) defines the domain terms; the source catalog, type declarations, CLI help, and OpenAPI document define exact interfaces.
 
 When changing a rule, update this guide, the affected code, regression coverage, and operator documentation in the same PR. Update the glossary when the meaning of a term changes. Record a new decision only when the trade-off is hard to reverse and would otherwise surprise a future contributor.
 
@@ -23,7 +23,7 @@ For release procedures and checks, read [CONTRIBUTING.md](../CONTRIBUTING.md#pre
 
 ## Execution and lifecycle
 
-- The source catalog is the authority for canonical source names, aliases, credentials, result capabilities, and activity class. Explicit source names and capability selectors form a union; `all` selects every cataloged P0 source once.
+- The source catalog is the authority for canonical source names, aliases, credentials, result capabilities, and activity class. Explicit source names and capability selectors form a union; `all` selects every cataloged P0 source once, and a capability selector selects only the P0 sources with that capability. P1 and P2 sources run only when named explicitly.
 - A source adapter returns `None` for ordinary completion or an immutable `SourceExecutionReport` when it must preserve an explicit outcome or stop reason. The central source runner owns observation collection, result counting, no-result classification, exception handling, and final source status.
 - A result limit of zero removes the shared local cap on results and pages. Adapters continue until the provider is exhausted, but source-owned quotas, protocol maxima, response limits, and runtime safety bounds still apply. A source that stops at one of those boundaries must report an explicit partial outcome and stop reason.
 - Source execution statuses are `completed`, `partial`, `failed`, `rate-limited`, and `skipped`. Mutable adapter fields such as `execution_status` and `stop_reason` are rejected, including when an adapter raises or is cancelled.

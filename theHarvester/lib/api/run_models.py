@@ -348,12 +348,12 @@ class VirtualHostObservationResponse(BaseModel):
     body_sha256: str
     body_size: int
     body_truncated: bool
-    context_phase: Literal['body']
-    context_status: int
+    context_phase: Literal['body', 'tls']
+    context_status: int | None
     context_location: str | None
-    context_body_sha256: str
-    context_body_size: int
-    context_body_truncated: bool
+    context_body_sha256: str | None
+    context_body_size: int | None
+    context_body_truncated: bool | None
     control_phase: Literal['body']
     control_status: int
     control_location: str | None

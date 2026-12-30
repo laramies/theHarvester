@@ -42,3 +42,10 @@ def test_normalize_enumeration_target_preserves_current_run_rejections(value: st
 )
 def test_normalize_saved_target_preserves_persisted_identity(value: object, expected: str) -> None:
     assert normalize_saved_target(value) == expected
+
+
+@pytest.mark.parametrize('value', ['AS99999999999', ' as4294967296 '])
+def test_normalize_saved_target_keeps_out_of_range_asn_as_free_text(value: str) -> None:
+    assert normalize_saved_target(value) == value.strip()
+    with pytest.raises(ValueError, match='ASN must be between'):
+        normalize_enumeration_target(value)

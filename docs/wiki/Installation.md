@@ -1,6 +1,6 @@
 # Installation
 
-theHarvester requires Python 3.14. The repository's `.python-version` lets `uv` select it automatically. Choose one installation lane and finish with its verification step. The README lists the [current distribution package versions](https://github.com/laramies/theHarvester#package-versions).
+theHarvester requires Python 3.14. The repository's `.python-version` lets `uv` select it automatically. Choose one installation lane and finish with its verification step. The README lists the [current distribution package versions](https://github.com/laramies/theHarvester#package-versions-and-license).
 
 ## Kali Linux package
 
@@ -88,6 +88,8 @@ docker compose ps
 The `0700` directory protects the secret on the host, while the read-only `0444` file lets the unprivileged container process read its bind-mounted copy. Open [HarvestView](http://127.0.0.1:5000/) after the service starts. Swagger remains available at [http://127.0.0.1:5000/docs](http://127.0.0.1:5000/docs).
 
 The supplied configuration publishes container port `8000` only on host `127.0.0.1:5000`, runs as an unprivileged user with a read-only root filesystem, and stores run records in the `theharvester-data` volume. The image includes Chromium for optional screenshot capture and the complete project license at `/usr/share/licenses/theharvester/LICENSE`.
+
+The build context excludes your local `api-keys.yaml` and `proxies.yaml`, so the image ships empty defaults at `/etc/theHarvester/` that configure no provider keys and no proxies. Docker Compose mounts your repository copies over them read-only. To run the image without Compose, mount your own files at the same paths; for example, add `-v "$PWD/theHarvester/data/api-keys.yaml:/etc/theHarvester/api-keys.yaml:ro"`.
 
 ```bash
 docker compose logs -f theharvester.svc.local

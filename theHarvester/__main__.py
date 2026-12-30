@@ -890,30 +890,21 @@ async def run_dns_brute(
     """
     dns_brute_started = time.perf_counter()
     output_logger.info('\n[*] Starting DNS brute force.')
+    dns_force = None
     try:
         dns_force = dnssearch.DnsForce(word, nameservers, verbose=True)
         resolved_pair, hosts, ips = await dns_force.run()
-    except asyncio.CancelledError:
+    except (asyncio.CancelledError, Exception) as error:
+        interrupted = getattr(dns_force, 'stop_reason', None) == 'validation-incomplete'
+        reason = 'validation-incomplete' if interrupted else None
         action_executions.append(
             ActionExecution.finish(
                 action='dns-brute',
-                status='failed',
-                duration_ms=(time.perf_counter() - dns_brute_started) * 1000,
-                groups={},
-                error_type='CancelledError',
-                stop_reason='cancelled',
-            )
-        )
-        await persist_failure()
-        raise
-    except Exception as error:
-        action_executions.append(
-            ActionExecution.finish(
-                action='dns-brute',
-                status='failed',
+                status='partial' if interrupted else 'failed',
                 duration_ms=(time.perf_counter() - dns_brute_started) * 1000,
                 groups={},
                 error_type=type(error).__name__,
+                stop_reason='cancelled' if isinstance(error, asyncio.CancelledError) else reason,
             )
         )
         await persist_failure()
@@ -1183,7 +1174,9 @@ async def run_api_scan(
     try:
         wordlist = wordlist_path or str(DATA_DIR / 'wordlists' / 'api_endpoints.txt')
 
-        if not await anyio.Path(wordlist).exists():
+        if wordlist_path and not await anyio.Path(wordlist).is_file():
+            raise FileNotFoundError('Custom wordlist is unavailable')
+        if not wordlist_path and not await anyio.Path(wordlist).exists():
             output_logger.info(f'\n[!] Wordlist not found: {wordlist}')
             output_logger.info('Creating a basic API wordlist for scanning...')
             basic_endpoints = [
@@ -1298,9 +1291,11 @@ async def run_api_scan(
             api_scan_status = 'partial'
             api_error_type = next(iter(sorted(api_scanner.request_error_types)), None)
             api_stop_reason = 'request-errors'
-        elif rate_limits:
+        elif rate_limits or scanner_stop_reason == 'rate-limited':
             api_scan_status = 'rate-limited'
             api_stop_reason = 'rate-limited'
+        elif scanner_stop_reason == 'wildcard-indistinguishable':
+            api_stop_reason = scanner_stop_reason
         action_executions.append(
             ActionExecution.finish(
                 action='api-scan',
@@ -1459,7 +1454,8 @@ async def start(
     if resolver_input:
         resolver_candidates: list[str] = []
         if await anyio.Path(resolver_input).exists():
-            async with await anyio.open_file(resolver_input, encoding='UTF-8') as fp:
+            # utf-8-sig drops the byte order mark that Windows editors and PowerShell write.
+            async with await anyio.open_file(resolver_input, encoding='utf-8-sig') as fp:
                 async for line in fp:
                     resolver_candidates.append(line)
         else:
@@ -2154,7 +2150,10 @@ async def start(
     if dnsbrute and dnsbrute[0] is True:
 
         async def persist_failed_dns_brute() -> None:
-            await checkpoint_completed_result()
+            try:
+                await checkpoint_completed_result()
+            except (asyncio.CancelledError, Exception) as error:
+                output_logger.info(f'[!] DNS failure checkpoint failed with {type(error).__name__}.')
             await persist_result(finish_completed_result())
 
         resolved_pair = await run_dns_brute(

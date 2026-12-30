@@ -993,3 +993,40 @@ def test_json_format_is_machine_readable_and_uses_kind_specific_fields(
     assert {row['source']: row['unique_to_source_count_per_run'] for row in payload['source_contributions']} == (
         {'alpha': 0.5, 'beta': 0.5, 'gamma': 1.0} if kind == 'hostname' else {'alpha': 0.0, 'beta': 0.0, 'gamma': 1.0}
     )
+
+
+async def _add_legacy_out_of_range_asn_run(database: Path) -> None:
+    store = ResultStore(database)
+    await store.initialize()
+    await store.save_run(
+        _completed_run(
+            UUID('99999999-0000-4000-8000-000000000000'),
+            target='AS99999999999',
+            observations=(),
+        )
+    )
+    await store.dispose()
+
+
+def test_reports_tolerate_a_legacy_run_with_an_out_of_range_asn_target(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    database = tmp_path / 'runs.sqlite'
+    asyncio.run(_create_comparison_database(database))
+    asyncio.run(_add_legacy_out_of_range_asn_run(database))
+
+    assert saved_run_report.main(['targets', '--database', str(database), '--format', 'json']) == 0
+    assert json.loads(capsys.readouterr().out) == {
+        'targets': [
+            {'target': 'AS99999999999', 'run_count': 1},
+            {'target': 'example.test', 'run_count': 2},
+        ]
+    }
+    assert (
+        saved_run_report.main(['hostname-changes', '--database', str(database), '--target', 'example.test', '--format', 'json'])
+        == 0
+    )
+    payload = json.loads(capsys.readouterr().out)
+    assert payload['comparison_count'] == 2
+    assert {comparison['run_id'] for comparison in payload['comparisons']} == {str(RUN_ONE), str(RUN_TWO)}

@@ -99,7 +99,7 @@ The same `-f report` command creates `report.json` and `report.xml` compatibilit
 
 ## JSON and XML compatibility reports
 
-- **JSON** is one object and contains the broader result set. `cmd`, `hosts`, and `shodan` are always present; other fields appear when non-empty.
+- **JSON** is one object and contains the broader result set. `cmd` and `shodan` are always present. `hosts` is also present unless `--no-hosts` disables hostname collection, which omits both `hosts` and `vhosts`. Other fields appear when non-empty.
 - **XML** contains the command, emails, hosts, virtual hosts, and Shodan host and service evidence (`<shodan>` elements). Use JSON or canonical JSONL for other result types.
 - JSON and XML reports do not record which source found each item.
 

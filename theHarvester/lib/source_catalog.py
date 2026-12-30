@@ -202,6 +202,7 @@ _SPECS = (
     _spec('thc', ResultRoute.SUBDOMAINS),
     _spec('tomba', ResultRoute.SUBDOMAINS, ResultRoute.EMAILS),
     _spec('urlscan', ResultRoute.SUBDOMAINS, ResultRoute.IPS, ResultRoute.ASNS, ResultRoute.URLS),
+    _spec('vantaprism', ResultRoute.SUBDOMAINS, ResultRoute.URLS),
     _spec('virustotal', ResultRoute.SUBDOMAINS),
     _spec('waybackarchive', ResultRoute.SUBDOMAINS),
     _spec('whoisfreaks', ResultRoute.SUBDOMAINS),
@@ -246,16 +247,22 @@ def activity_classes_for_selection(
 
 
 def resolve_sources(selection: str | Iterable[str]) -> list[str]:
-    """Expand ``all`` and capability selectors into source names."""
+    """Expand ``all`` and capability selectors into source names.
+
+    ``all`` and capability selectors expand only to P0 passive sources. P1 DNS
+    and P2 direct sources run only when selected by name.
+    """
     values = (selection,) if isinstance(selection, str) else selection
     tokens = [token for value in values for token in map(str.strip, value.split(',')) if token]
+    passive_specs = [spec for spec in SOURCE_SPECS.values() if spec.activity is ActivityClass.PASSIVE]
     selected: set[str] = set()
     for token in tokens:
-        if token.casefold() == 'all':
-            selected.update(spec.name for spec in SOURCE_SPECS.values() if spec.activity is ActivityClass.PASSIVE)
-        elif token in RESULT_CAPABILITIES:
-            selected.update(spec.name for spec in SOURCE_SPECS.values() if token in spec.capabilities)
+        selector = token.casefold()
+        if selector == 'all':
+            selected.update(spec.name for spec in passive_specs)
+        elif selector in RESULT_CAPABILITIES:
+            selected.update(spec.name for spec in passive_specs if selector in spec.capabilities)
         else:
-            spec = _CASEFOLDED_SOURCE_SPECS.get(token.casefold())
+            spec = _CASEFOLDED_SOURCE_SPECS.get(selector)
             selected.add(spec.name if spec is not None else token)
     return sorted(selected)

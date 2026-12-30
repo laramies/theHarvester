@@ -5,8 +5,11 @@ import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
+import aiohttp
 import pytest
+import trustme
 
 from theHarvester.lib import virtual_host as virtual_host_module
 from theHarvester.lib.virtual_host import (
@@ -484,6 +487,120 @@ def test_classifier_keeps_a_candidate_indeterminate_when_the_raw_ip_context_fail
 
     assert observation.classification == 'indeterminate'
     assert observation.distinct_signals == ()
+
+
+def https_context_stopped_at_tls(error_type: str = 'ClientConnectorCertificateError') -> ProbeObservation:
+    return ProbeObservation(
+        hostname='192.0.2.10',
+        http_host='192.0.2.10',
+        tls_server_name=None,
+        phase='tls',
+        tls_verified=True,
+        error_type=error_type,
+    )
+
+
+def verified_response(hostname: str, *, status: int = 200, body: bytes = b'default page') -> ProbeObservation:
+    return replace(response(hostname, status=status, body=body), tls_verified=True)
+
+
+def test_classifier_compares_with_controls_when_the_https_literal_ip_context_stops_at_tls() -> None:
+    controls = tuple(response(f'unknown-{index}.example.com') for index in range(3))
+
+    observation = classify_virtual_host(
+        'https://192.0.2.10:443/',
+        https_context_stopped_at_tls(),
+        verified_response('admin.example.com', status=401),
+        controls,
+    )
+
+    assert observation.classification == 'distinct'
+    assert observation.distinct_signals == ('status',)
+    assert observation.context_phase == 'tls'
+    assert observation.context_status is None
+    assert observation.context_body_sha256 is None
+    assert observation.control_status == 200
+    record = observation.to_record()
+    assert VirtualHostObservation.from_record(record) == observation
+
+
+def test_classifier_marks_a_control_match_as_default_without_an_https_literal_ip_context() -> None:
+    controls = tuple(response(f'unknown-{index}.example.com') for index in range(3))
+
+    observation = classify_virtual_host(
+        'https://192.0.2.10:443/',
+        https_context_stopped_at_tls('ClientConnectorSSLError'),
+        response('admin.example.com'),
+        controls,
+    )
+
+    assert observation.classification == 'default'
+
+
+def test_classifier_requires_body_confirmation_without_an_https_literal_ip_context() -> None:
+    controls = tuple(response(f'unknown-{index}.example.com') for index in range(3))
+    candidate = verified_response('admin.example.com', body=b'admin page')
+
+    unconfirmed = classify_virtual_host('https://192.0.2.10:443/', https_context_stopped_at_tls(), candidate, controls)
+    confirmed = classify_virtual_host(
+        'https://192.0.2.10:443/',
+        https_context_stopped_at_tls(),
+        candidate,
+        controls,
+        confirmation=candidate,
+    )
+
+    assert unconfirmed.classification == 'indeterminate'
+    assert unconfirmed.needs_confirmation is True
+    assert confirmed.classification == 'distinct'
+    assert confirmed.distinct_signals == ('body_size', 'body_sha256')
+    assert VirtualHostObservation.from_record(confirmed.to_record()) == confirmed
+
+
+def test_classifier_keeps_an_http_context_failure_indeterminate() -> None:
+    context = ProbeObservation(
+        hostname='192.0.2.10',
+        http_host='192.0.2.10',
+        tls_server_name=None,
+        phase='connect',
+        error_type='ClientConnectorError',
+    )
+    controls = tuple(response(f'unknown-{index}.example.com') for index in range(3))
+
+    observation = classify_virtual_host('http://192.0.2.10:80/', context, response('admin.example.com', status=401), controls)
+
+    assert observation.classification == 'indeterminate'
+
+
+@pytest.mark.parametrize(
+    ('changes', 'message'),
+    [
+        (
+            {
+                'endpoint': 'http://192.0.2.10:80/',
+                'http_host': 'admin.example.com',
+                'tls_server_name': None,
+                'tls_verified': None,
+            },
+            'HTTPS',
+        ),
+        ({'context_status': 200}, 'must not carry response evidence'),
+        ({'context_body_sha256': 'a' * 64}, 'must not carry response evidence'),
+        ({'context_phase': 'connect'}, 'response body or stop at HTTPS TLS'),
+    ],
+)
+def test_virtual_host_record_rejects_an_inconsistent_tls_context(changes: dict[str, object], message: str) -> None:
+    controls = tuple(response(f'unknown-{index}.example.com') for index in range(3))
+    observation = classify_virtual_host(
+        'https://192.0.2.10:443/',
+        https_context_stopped_at_tls(),
+        verified_response('admin.example.com', status=401),
+        controls,
+    )
+    record = {**observation.to_record(), **changes}
+
+    with pytest.raises(ValueError, match=message):
+        VirtualHostObservation.from_record(record)
 
 
 def test_classifier_marks_a_stable_status_difference_as_distinct() -> None:
@@ -1193,3 +1310,163 @@ async def test_https_discovery_aligns_each_candidate_sni_and_host(tls_server_con
         (f'portal.example.com:{port}', 'portal.example.com'),
     ]
     assert all(observation.tls_verified is False for observation in result.observations)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('error', 'phase'),
+    [
+        (ssl.SSLError('handshake failure'), 'tls'),
+        (ConnectionResetError('connection reset'), 'connect'),
+        (BrokenPipeError('broken pipe'), 'connect'),
+        (asyncio.IncompleteReadError(b'', 10), 'connect'),
+    ],
+)
+async def test_probe_classifies_socket_and_tls_errors(error: Exception, phase: str) -> None:
+    class FailingSession:
+        def get(self, *_args: object, **_kwargs: object) -> object:
+            raise error
+
+    observation = await virtual_host_module._probe(
+        FailingSession(),  # type: ignore[arg-type]
+        VirtualHostRequest(endpoint='https://192.0.2.20/', scope='example.com', candidates=('admin.example.com',)),
+        'admin.example.com',
+    )
+
+    assert observation.phase == phase
+    assert observation.error_type == type(error).__name__
+
+
+@pytest.mark.asyncio
+async def test_probe_batch_keeps_headers_when_body_read_fails() -> None:
+    class Content:
+        def __init__(self, fail: bool) -> None:
+            self.fail = fail
+            self.sent = False
+
+        async def read(self, _size: int) -> bytes:
+            if self.fail:
+                raise ConnectionResetError('connection reset while reading body')
+            if self.sent:
+                return b''
+            self.sent = True
+            return b'portal page'
+
+    class Response:
+        def __init__(self, fail: bool) -> None:
+            self.status = 302 if fail else 200
+            self.headers = {'Location': '/login'} if fail else {}
+            self.content = Content(fail)
+
+        async def __aenter__(self) -> 'Response':
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    class Session:
+        def get(self, *_args: object, **kwargs: object) -> Response:
+            headers = kwargs.get('headers') or {}
+            return Response(str(headers.get('Host', '')).startswith('admin.'))
+
+    completed: dict[int, ProbeObservation] = {}
+    await virtual_host_module._probe_batch(
+        Session(),  # type: ignore[arg-type]
+        VirtualHostRequest(
+            endpoint='https://192.0.2.20/', scope='example.com', candidates=('admin.example.com', 'portal.example.com')
+        ),
+        ('admin.example.com', 'portal.example.com'),
+        completed,
+    )
+
+    failed = completed[0]
+    assert failed.phase == 'headers'
+    assert failed.status == 302
+    assert failed.location == '/login'
+    assert failed.error_type == 'ConnectionResetError'
+    survivor = completed[1]
+    assert survivor.phase == 'body'
+    assert survivor.status == 200
+    assert survivor.body == b'portal page'
+    assert survivor.error_type is None
+
+
+@pytest.fixture
+def trusted_hostname_only_tls(monkeypatch: pytest.MonkeyPatch) -> ssl.SSLContext:
+    """Serve a certificate without an IP SAN from a CA that verified aiohttp requests trust."""
+    certificate_authority = trustme.CA()
+    server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    certificate_authority.issue_cert('*.example.com').configure_cert(server_context)
+    client_context = ssl.create_default_context()
+    certificate_authority.configure_trust(client_context)
+    monkeypatch.setattr(aiohttp.connector, '_SSL_CONTEXT_VERIFIED', client_context)
+    return server_context
+
+
+@pytest.mark.asyncio
+async def test_verified_https_discovery_finds_hosts_when_the_certificate_has_no_ip_san(
+    trusted_hostname_only_tls: ssl.SSLContext,
+) -> None:
+    server_names: list[str | None] = []
+
+    def record_server_name(_ssl_object: ssl.SSLObject, server_name: str | None, _context: ssl.SSLContext) -> None:
+        server_names.append(server_name)
+
+    trusted_hostname_only_tls.sni_callback = record_server_name
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        host = await read_host(reader)
+        if host.startswith('admin.'):
+            await write_response(writer, status=b'401 Unauthorized', body=b'admin login')
+        else:
+            await write_response(writer)
+
+    async with local_server(handle, ssl_context=trusted_hostname_only_tls) as port:
+        request = VirtualHostRequest(
+            endpoint=f'https://127.0.0.1:{port}/',
+            scope='example.com',
+            candidates=('admin.example.com', 'www.example.com'),
+        )
+        result = await discover_virtual_hosts(request)
+
+    assert result.context.phase == 'tls'
+    assert result.context.error_type == 'ClientConnectorCertificateError'
+    assert all(control.phase == 'body' and control.tls_verified is True for control in result.controls)
+    assert {'admin.example.com', 'www.example.com'} <= set(server_names)
+    observations = {observation.hostname: observation for observation in result.observations}
+    admin = observations['admin.example.com']
+    assert admin.classification == 'distinct'
+    assert admin.distinct_signals == ('status', 'body_size', 'body_sha256')
+    assert admin.tls_verified is True
+    assert admin.tls_server_name == 'admin.example.com'
+    assert admin.context_phase == 'tls'
+    assert admin.context_status is None
+    assert VirtualHostObservation.from_record(admin.to_record()) == admin
+    assert observations['www.example.com'].classification == 'default'
+    assert result.request_error_count == 0
+    assert result.stop_reason == 'completed'
+
+
+@pytest.mark.asyncio
+async def test_verified_https_discovery_does_not_trust_a_candidate_outside_the_certificate(
+    trusted_hostname_only_tls: ssl.SSLContext,
+) -> None:
+    received_hosts: list[str] = []
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        host = await read_host(reader)
+        received_hosts.append(host)
+        await write_response(writer, status=b'401 Unauthorized' if host.startswith('admin.') else b'200 OK')
+
+    async with local_server(handle, ssl_context=trusted_hostname_only_tls) as port:
+        request = VirtualHostRequest(
+            endpoint=f'https://127.0.0.1:{port}/',
+            scope='example.com',
+            candidates=('admin.portal.example.com',),
+        )
+        result = await discover_virtual_hosts(request)
+
+    assert received_hosts == []
+    assert result.observations[0].phase == 'tls'
+    assert result.observations[0].classification == 'indeterminate'
+    assert result.stop_reason == 'request-errors'

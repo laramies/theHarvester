@@ -235,3 +235,129 @@ def test_scheduler_logs_an_unexpected_supervisor_failure(caplog) -> None:
 
     assert 'theharvester-scheduler-' in caplog.text
     assert 'scheduler supervisor failed' in caplog.text
+
+
+class _FlakyScheduleStore(_IdleScheduleStore):
+    def __init__(self) -> None:
+        super().__init__()
+        self.failures_remaining = 2
+        self.recovered = asyncio.Event()
+
+    async def claim_due(self, owner_id: str, *, limit: int) -> list[Any]:
+        if self.failures_remaining:
+            self.failures_remaining -= 1
+            raise RuntimeError('transient schedule store failure')
+        self.recovered.set()
+        return await super().claim_due(owner_id, limit=limit)
+
+
+def test_scheduler_survives_a_failed_iteration_and_keeps_polling(monkeypatch, caplog) -> None:
+    from theHarvester.lib.api import schedule_service
+
+    monkeypatch.setattr(schedule_service, 'SCHEDULER_RETRY_SECONDS', 0.01)
+
+    async def scenario() -> None:
+        store = _FlakyScheduleStore()
+        scheduler = SchedulerService(
+            StaticRunWorker(),
+            schedule_store_factory=lambda: store,
+            run_store_factory=object,
+        )
+
+        await scheduler.start()
+        await asyncio.wait_for(store.recovered.wait(), timeout=5)
+        await asyncio.wait_for(store.waiting.wait(), timeout=5)
+
+        assert scheduler.available is True
+        await scheduler.stop()
+        assert scheduler.available is False
+        assert len(store.released_owner_ids) == 1
+
+    with caplog.at_level(logging.ERROR, logger='theHarvester.lib.api.schedule_service'):
+        asyncio.run(scenario())
+
+    assert caplog.text.count('Scheduler iteration failed') == 2
+    assert 'transient schedule store failure' in caplog.text
+
+
+class _Lifecycle:
+    def __init__(self) -> None:
+        self.statuses: dict[str, str] = {}
+
+    async def get(self, run_id: str) -> dict[str, Any] | None:
+        status = self.statuses.get(run_id)
+        return None if status is None else {'run_id': run_id, 'status': status}
+
+
+class _QueueRunStore:
+    def __init__(self, run_ids: list[str]) -> None:
+        self.database = Path('queue-worker.sqlite')
+        self.lifecycle = _Lifecycle()
+        self.queued = list(run_ids)
+        self.failed: list[tuple[str, str, bool]] = []
+        self.released_owner_ids: list[str] = []
+        self.drained = asyncio.Event()
+
+    async def acquire_worker_lease(self, _owner_id: str) -> bool:
+        return True
+
+    async def recover_orphans(self) -> None:
+        return None
+
+    async def heartbeat_worker_lease(self, _owner_id: str) -> bool:
+        return True
+
+    async def claim_next(self) -> dict[str, Any] | None:
+        if not self.queued:
+            self.drained.set()
+            return None
+        run_id = self.queued.pop(0)
+        self.lifecycle.statuses[run_id] = 'running'
+        return {'run_id': run_id, 'target': 'example.test', 'request': {}}
+
+    async def fail(self, run_id: str, error: str, _log: str, *, cancelled: bool = False, **_kwargs: Any) -> None:
+        self.failed.append((run_id, error, cancelled))
+        self.lifecycle.statuses[run_id] = 'cancelled' if cancelled else 'failed'
+
+    async def release_worker_lease(self, owner_id: str) -> None:
+        self.released_owner_ids.append(owner_id)
+
+
+class _CrashingRunWorker(RunWorker):
+    def __init__(self, *, store_factory: Any, crash_run_id: str) -> None:
+        super().__init__(store_factory=store_factory)
+        self.crash_run_id = crash_run_id
+        self.executed: list[str] = []
+
+    async def execute_claimed(self, store: Any, run: dict[str, Any], owner_id: str | None = None, **_kwargs: Any) -> None:
+        self.executed.append(run['run_id'])
+        if run['run_id'] == self.crash_run_id:
+            raise RuntimeError('execution bookkeeping failed')
+        store.lifecycle.statuses[run['run_id']] = 'completed'
+
+
+def test_worker_fails_a_crashed_run_and_keeps_draining_the_queue(monkeypatch, caplog) -> None:
+    from theHarvester.lib.api import run_worker
+
+    monkeypatch.setattr(run_worker, 'WORKER_RETRY_SECONDS', 0.01)
+
+    async def scenario() -> None:
+        store = _QueueRunStore(['first-run', 'second-run'])
+        worker = _CrashingRunWorker(store_factory=lambda: store, crash_run_id='first-run')
+
+        await worker.start()
+        await asyncio.wait_for(store.drained.wait(), timeout=5)
+
+        assert worker.available is True
+        assert worker.executed == ['first-run', 'second-run']
+        assert store.failed == [('first-run', 'Worker failed while executing the run: RuntimeError', False)]
+        assert store.lifecycle.statuses == {'first-run': 'failed', 'second-run': 'completed'}
+        await worker.stop()
+        assert worker.available is False
+        assert len(store.released_owner_ids) == 1
+
+    with caplog.at_level(logging.ERROR, logger='theHarvester.lib.api.run_worker'):
+        asyncio.run(scenario())
+
+    assert 'Run worker iteration failed' in caplog.text
+    assert 'execution bookkeeping failed' in caplog.text

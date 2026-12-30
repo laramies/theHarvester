@@ -1649,3 +1649,212 @@ def test_source_workers_are_preserved_from_rest_request_to_child(tmp_path, monke
     asyncio.run(scenario())
 
     assert received_options[0].source_workers == 7
+
+
+def _without_run_id(jsonl: str) -> list[dict[str, object]]:
+    records = [json.loads(line) for line in jsonl.split('\n') if line]
+    records[0].pop('run_id')
+    return records
+
+
+@pytest.mark.parametrize('stop', ['deadline', 'restart'])
+def test_stopped_run_with_a_completed_execution_checkpoint_is_partial_and_round_trips(tmp_path, monkeypatch, stop) -> None:
+    from theHarvester.lib.api.run_artifacts import ensure_private_directory, read_child_evidence, write_child_evidence
+    from theHarvester.lib.api.run_evidence import parse_jsonl_import
+    from theHarvester.lib.api.run_models import RunRequest
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.completed_result import CompletedResult, ResultObservation, SourceExecution
+
+    monkeypatch.setenv('THEHARVESTER_RUN_ARTIFACTS', str(tmp_path / 'artifacts'))
+
+    async def scenario():
+        store = RunStore(tmp_path / 'runs.sqlite')
+        queued = await store.create(RunRequest(target='example.test', sources=['crtsh', 'hackertarget', 'otx']))
+        assert await store.claim_next() is not None
+        artifact_dir = store.artifact_directory(queued['run_id'])
+        ensure_private_directory(artifact_dir)
+        now = datetime.now(UTC)
+        # Only crtsh finished before the run stopped; hackertarget and otx never ran.
+        checkpoint = CompletedResult.finish(
+            run_id=UUID(queued['run_id']),
+            target='example.test',
+            started_at=now,
+            completed_at=now,
+            groups={'hostname': ['a.example.test']},
+            source_executions=(SourceExecution('crtsh', 'completed', 1, 1),),
+            observations=(ResultObservation('crtsh', 'hostname', 'a.example.test'),),
+        )
+        write_child_evidence(artifact_dir, checkpoint, partial=True)
+        if stop == 'deadline':
+            evidence, evidence_error = read_child_evidence(artifact_dir, 'example.test')
+            assert evidence_error is None
+            await store.fail(queued['run_id'], 'Run exceeded its 60 second deadline', '', evidence=evidence)
+        else:
+            await store.recover_orphans()
+        run = await store.get(queued['run_id'])
+        exported = await store.load_completed_result(queued['run_id'])
+        assert exported is not None
+        reimported = await store.import_evidence(parse_jsonl_import(exported.jsonl().encode('utf-8')), 'run.jsonl')
+        reimported_result = await store.load_completed_result(reimported['run_id'])
+        return run, exported, reimported, reimported_result
+
+    run, exported, reimported, reimported_result = asyncio.run(scenario())
+
+    assert run is not None
+    assert run['status'] == 'failed'
+    assert run['evidence_status'] == 'partial'
+    assert run['evidence']['status'] == 'partial'
+    assert exported.status == 'partial'
+    assert json.loads(exported.jsonl().splitlines()[0])['evidence_status'] == 'partial'
+    assert reimported['evidence_status'] == 'partial'
+    assert reimported_result is not None
+    assert _without_run_id(reimported_result.jsonl()) == _without_run_id(exported.jsonl())
+
+
+def test_jsonl_import_round_trips_unicode_line_separators_in_shodan_evidence(tmp_path) -> None:
+    from theHarvester.lib.api.run_evidence import parse_jsonl_import
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.completed_result import CompletedResult, ResultObservation, SourceExecution
+    from theHarvester.lib.shodan_evidence import ShodanHostObservation
+
+    now = datetime(2026, 8, 14, 12, tzinfo=UTC)
+    original = CompletedResult.finish(
+        target='example.test',
+        started_at=now,
+        completed_at=now,
+        groups={},
+        source_executions=(SourceExecution('shodan', 'completed', 1, 1),),
+        observations=(ResultObservation('shodan', 'shodan-host', '192.0.2.10'),),
+        shodan_hosts=(
+            ShodanHostObservation.from_record(
+                '192.0.2.10',
+                {
+                    'organization': 'Example\u2029Transit',
+                    'hostnames': ['ptr .'],
+                    'services': [
+                        {
+                            'port': 443,
+                            'transport': 'tcp',
+                            'http': {'title': 'Sign in\u2028Portal\x85Next', 'server': 'nginx'},
+                        }
+                    ],
+                },
+            ),
+        ),
+    )
+
+    async def scenario():
+        store = RunStore(tmp_path / 'runs.sqlite')
+        imported = await store.import_evidence(parse_jsonl_import(original.jsonl().encode('utf-8')), 'run.jsonl')
+        return await store.load_completed_result(imported['run_id'])
+
+    reimported = asyncio.run(scenario())
+
+    assert reimported is not None
+    assert reimported.shodan_hosts == original.shodan_hosts
+    assert _without_run_id(reimported.jsonl()) == _without_run_id(original.jsonl())
+
+
+def test_sqlite_import_rejects_a_run_target_that_new_runs_cannot_use(tmp_path) -> None:
+    from fastapi import HTTPException
+
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.completed_result import CompletedResult
+    from theHarvester.lib.database import ResultStore, dispose_sqlite_databases
+
+    source_database = tmp_path / 'source.sqlite'
+    now = datetime.now(UTC)
+
+    async def scenario():
+        source = ResultStore(source_database)
+        await source.initialize()
+        await source.save_run(
+            CompletedResult.finish(target='valid.example.test', started_at=now, completed_at=now, groups={}),
+        )
+        await source.save_run(
+            CompletedResult.finish(target='AS99999999999', started_at=now, completed_at=now, groups={}),
+        )
+        await dispose_sqlite_databases()
+        destination = RunStore(tmp_path / 'destination.sqlite')
+        with pytest.raises(HTTPException) as error:
+            await destination.import_database(source_database, 'source.sqlite')
+        return error.value, await destination.list_runs()
+
+    error, history = asyncio.run(scenario())
+
+    assert error.status_code == 400
+    assert 'invalid target' in str(error.detail)
+    assert history == []
+
+
+def test_sqlite_import_normalizes_run_targets_like_jsonl_import(tmp_path) -> None:
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.completed_result import CompletedResult
+    from theHarvester.lib.database import ResultStore, dispose_sqlite_databases
+
+    source_database = tmp_path / 'source.sqlite'
+    now = datetime.now(UTC)
+    legacy = CompletedResult.finish(
+        target='Example.TEST.',
+        started_at=now,
+        completed_at=now,
+        groups={'hostname': ['api.example.test']},
+    )
+
+    async def scenario():
+        source = ResultStore(source_database)
+        await source.initialize()
+        await source.save_run(legacy)
+        await dispose_sqlite_databases()
+        destination = RunStore(tmp_path / 'destination.sqlite')
+        imported = await destination.import_database(source_database, 'source.sqlite')
+        repeated = await destination.import_database(source_database, 'source.sqlite')
+        return imported, repeated, await destination.get(str(legacy.run_id))
+
+    imported, repeated, run = asyncio.run(scenario())
+
+    assert imported['imported_run_ids'] == [str(legacy.run_id)]
+    assert repeated['skipped_run_ids'] == [str(legacy.run_id)]
+    assert run is not None
+    assert run['target'] == 'example.test'
+    assert run['evidence']['target'] == 'example.test'
+    assert run['hostname_comparison']['target'] == 'example.test'
+
+
+def test_sqlite_import_rejects_dangling_result_origins_as_a_bad_request(tmp_path) -> None:
+    from fastapi import HTTPException
+
+    from theHarvester.lib.api.run_store import RunStore
+    from theHarvester.lib.completed_result import CompletedResult, ResultObservation, SourceExecution
+    from theHarvester.lib.database import ResultStore, dispose_sqlite_databases
+
+    source_database = tmp_path / 'source.sqlite'
+    now = datetime.now(UTC)
+    completed = CompletedResult.finish(
+        target='example.test',
+        started_at=now,
+        completed_at=now,
+        groups={'hostname': ['a.example.test']},
+        source_executions=(SourceExecution('crtsh', 'completed', 1, 1),),
+        observations=(ResultObservation('crtsh', 'hostname', 'a.example.test'),),
+    )
+
+    async def scenario():
+        source = ResultStore(source_database)
+        await source.initialize()
+        await source.save_run(completed)
+        await dispose_sqlite_databases()
+        with sqlite3.connect(source_database) as connection:
+            connection.execute(
+                'INSERT INTO result_origins (run_id, result_position, execution_position) VALUES (?, 0, 42)',
+                (str(completed.run_id),),
+            )
+        destination = RunStore(tmp_path / 'destination.sqlite')
+        with pytest.raises(HTTPException) as error:
+            await destination.import_database(source_database, 'source.sqlite')
+        return error.value
+
+    error = asyncio.run(scenario())
+
+    assert error.status_code == 400
+    assert 'result origin references missing evidence' in str(error.detail)

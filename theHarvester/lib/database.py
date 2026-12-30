@@ -1016,8 +1016,10 @@ class ResultStore:
         observations_by_execution: dict[int, list[ActionObservation]] = {}
         source_observations: list[ResultObservation] = []
         for origin in origin_rows:
-            execution = executions_by_position[origin.execution_position]
-            stored_result = results_by_position[origin.result_position]
+            execution = executions_by_position.get(origin.execution_position)
+            stored_result = results_by_position.get(origin.result_position)
+            if execution is None or stored_result is None:
+                raise ResultStoreError('Persisted result origin references missing evidence')
             if execution.producer_kind == 'source':
                 source_observations.append(
                     ResultObservation(
@@ -1035,10 +1037,12 @@ class ResultStore:
                 )
         artifacts_by_execution: dict[int, list[ArtifactReference]] = {}
         for artifact in artifact_rows:
-            execution = executions_by_position[artifact.execution_position]
-            if execution.producer_kind != 'action':
+            execution = executions_by_position.get(artifact.execution_position)
+            if execution is None or execution.producer_kind != 'action':
                 raise ResultStoreError('Persisted artifact must reference an action execution')
-            subject = results_by_position[artifact.result_position]
+            subject = results_by_position.get(artifact.result_position)
+            if subject is None:
+                raise ResultStoreError('Persisted artifact references a missing result')
             artifacts_by_execution.setdefault(execution.position, []).append(
                 ArtifactReference(
                     kind=artifact.kind,

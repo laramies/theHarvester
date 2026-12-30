@@ -138,4 +138,34 @@ async def test_non_string_row_preserves_valid_partial_results(monkeypatch: pytes
     assert report.stop_reason == 'invalid-response'
 
 
+@pytest.mark.asyncio
+async def test_addresses_are_kept_only_for_in_scope_hostnames(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bufferoverun.Core, 'bufferoverun_key', staticmethod(lambda: 'test-key'))
+
+    async def fake_fetch_all(*_args: Any, **_kwargs: Any) -> list[FetcherResponse]:
+        return [
+            FetcherResponse(
+                body={
+                    'Results': [
+                        '192.0.2.10,hash-1,Example Org,api.example.com',
+                        '192.0.2.11,hash-2,Example Org,example.com',
+                        '198.51.100.20,hash-3,Other Org,www.example.net',
+                        '203.0.113.30,hash-4,Other Org,example.com.evil.test',
+                    ]
+                },
+                status=200,
+                headers={},
+            )
+        ]
+
+    monkeypatch.setattr(bufferoverun.AsyncFetcher, 'fetch_all', fake_fetch_all)
+    search = bufferoverun.SearchBufferover('example.com')
+
+    report = await search.process()
+
+    assert report is None
+    assert await search.get_hostnames() == {'api.example.com', 'example.com'}
+    assert await search.get_ips() == {'192.0.2.10', '192.0.2.11'}
+
+
 pytestmark = pytest.mark.provider_contract('bufferoverun')

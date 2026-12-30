@@ -68,18 +68,31 @@ def parse_virtual_host_details(hostname: str, details: object) -> tuple[VirtualH
     return tuple(sorted(set(observations), key=VirtualHostObservation.sort_key))
 
 
+# ``json.dumps`` escapes C0 controls, but leaves these line separators raw when
+# ``ensure_ascii`` is false. Escaping them keeps one JSON record per physical line
+# for readers that split on Unicode line boundaries; the decoded values are unchanged.
+_JSONL_LINE_SEPARATOR_ESCAPES = str.maketrans({'\x85': '\\u0085', '\u2028': '\\u2028', '\u2029': '\\u2029'})
+_JSON_WHITESPACE = ' \t\r\n'
+
+
 def encode_result_jsonl(
     summary: Mapping[str, object],
     findings: Iterable[Mapping[str, object]],
 ) -> str:
     records = [{**summary, 'type': 'summary'}, *findings]
-    return ''.join(json.dumps(record, ensure_ascii=False, separators=(',', ':'), sort_keys=True) + '\n' for record in records)
+    return ''.join(
+        json.dumps(record, ensure_ascii=False, separators=(',', ':'), sort_keys=True).translate(_JSONL_LINE_SEPARATOR_ESCAPES)
+        + '\n'
+        for record in records
+    )
 
 
 def parse_result_jsonl(payload: bytes | str) -> tuple[dict[str, object], list[dict[str, object]]]:
     try:
         text = payload.decode('utf-8') if isinstance(payload, bytes) else payload
-        records = [json.loads(line) for line in text.splitlines() if line.strip()]
+        # JSONL records end at LF only. ``str.splitlines`` would also split inside
+        # JSON strings that contain raw U+0085, U+2028, or U+2029.
+        records = [json.loads(line) for line in text.split('\n') if line.strip(_JSON_WHITESPACE)]
     except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as error:
         raise ValueError('result file is not valid JSONL') from error
     if any(not isinstance(record, dict) for record in records):
@@ -518,7 +531,9 @@ class CompletedResult:
         if any(execution_status in incomplete for execution_status in execution_statuses):
             return 'partial'
         if execution_statuses:
-            return 'complete'
+            # A stopped run's checkpoint records only the executions that finished,
+            # so an explicit incomplete evidence status must not be upgraded.
+            return 'partial' if self.evidence_status in {'partial', 'failed'} else 'complete'
         return self.evidence_status or 'complete'
 
     def _result_records(self, *, include_actions: bool) -> list[dict[str, object]]:

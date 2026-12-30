@@ -1,11 +1,39 @@
 #!/usr/bin/env python3
+"""Run theHarvester from this source checkout, not from an installed copy."""
+
+import os
+import subprocess
 import sys
+from pathlib import Path
+
+CHECKOUT = Path(__file__).resolve().parents[1]
+VENV = CHECKOUT / '.venv'
+REEXEC_GUARD = 'THEHARVESTER_CHECKOUT_REEXEC'
+
+
+def use_checkout() -> None:
+    """Prefer the checkout's uv environment, and always import this checkout's package.
+
+    Running this script directly with a system interpreter would otherwise import
+    any distribution-packaged theHarvester, because Python puts ``bin/`` (not the
+    checkout root) on the import path.
+    """
+    venv_python = VENV / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
+    in_venv = Path(sys.prefix).resolve() == VENV.resolve()
+    if venv_python.is_file() and not in_venv and not os.environ.get(REEXEC_GUARD):
+        command = [str(venv_python), str(Path(__file__).resolve()), *sys.argv[1:]]
+        environment = {**os.environ, REEXEC_GUARD: '1'}
+        if os.name == 'nt':
+            raise SystemExit(subprocess.call(command, env=environment))
+        os.execve(command[0], command, environment)
+    sys.path.insert(0, str(CHECKOUT))
 
 
 def main() -> None:
-    if sys.version_info < (3, 14):
-        print('[!] theHarvester requires Python 3.14 or newer, quitting.\n')
-        sys.exit(1)
+    use_checkout()
+    # The interpreter on PATH may predate the project's minimum when no checkout environment exists.
+    if sys.version_info < (3, 14):  # noqa: UP036
+        sys.exit('[!] theHarvester requires Python 3.14 or newer, quitting.')
 
     from theHarvester.theHarvester import main as theharvester_main
 

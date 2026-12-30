@@ -242,6 +242,15 @@ async def _query(
     return DNSValidation(query_name, resolver.name, response, wildcard_depth)
 
 
+WILDCARD_CONTROL_COUNT = 3
+
+
+def wildcard_control_names(depth: str, *, count: int = WILDCARD_CONTROL_COUNT) -> tuple[str, ...]:
+    """Return randomized control hostnames directly under ``depth``."""
+    normalized_depth = depth.strip().lower().rstrip('.')
+    return tuple(f'th-{uuid4().hex}.{normalized_depth}' for _ in range(count))
+
+
 def _wildcard_depths(target: str, candidate: str) -> tuple[str, ...]:
     target_labels = target.split('.')
     candidate_labels = candidate.split('.')
@@ -311,7 +320,9 @@ async def validate_dns_candidates(
     )
     for candidate in normalized_candidates:
         controls = tuple(
-            (f'th-{uuid4().hex}.{depth}', depth) for depth in _wildcard_depths(normalized_target, candidate) for _ in range(3)
+            (control_name, depth)
+            for depth in _wildcard_depths(normalized_target, candidate)
+            for control_name in wildcard_control_names(depth)
         )
         validations = tuple(
             await asyncio.gather(

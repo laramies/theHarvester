@@ -483,9 +483,12 @@
       const signals = Array.isArray(observation.distinct_signals) && observation.distinct_signals.length
         ? ` · ${observation.distinct_signals.join(', ')}`
         : '';
-      const baselines = observation.context_status == null || observation.control_status == null
+      const contextBaseline = observation.context_phase === 'tls' && observation.context_status == null
+        ? 'IP TLS unavailable'
+        : observation.context_status == null ? null : `IP HTTP ${observation.context_status}`;
+      const baselines = contextBaseline == null || observation.control_status == null
         ? ''
-        : ` · IP HTTP ${observation.context_status} · unknown HTTP ${observation.control_status}`;
+        : ` · ${contextBaseline} · unknown HTTP ${observation.control_status}`;
       const confirmation = observation.confirmation_body_sha256 ? ' · body confirmed' : '';
       const tls = observation.tls_verified == null ? '' : observation.tls_verified ? ' · TLS verified' : ' · TLS unverified';
       const text = `${observation.endpoint || 'Unknown endpoint'} · ${status}${location}${signals}${baselines}${confirmation}${tls}`;
@@ -1015,11 +1018,13 @@
     const capability = nodes.sourceCapability.value;
     if (!capability) return;
     for (const source of state.sources) {
-      if (sourceIsReady(source) && (source.capabilities || []).includes(capability)) state.selectedSources.add(source.name);
+      if (source.activity === 'P0' && sourceIsReady(source) && (source.capabilities || []).includes(capability)) {
+        state.selectedSources.add(source.name);
+      }
     }
     renderSourceGroups(nodes.sourceSearch.value);
     updateActivitySummary();
-    announce(`Sources providing ${capability} selected.`);
+    announce(`Passive P0 sources providing ${capability} selected.`);
   }
 
   function selectedActivities() {

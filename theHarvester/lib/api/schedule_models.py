@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from typing import Literal, Self
+from typing import Any, Literal, Self
 
 from dateutil.tz import datetime_exists, gettz, resolve_imaginary
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -12,6 +12,9 @@ from theHarvester.lib.target_identity import normalize_enumeration_target
 from .run_models import RunRequest
 
 MAX_SCHEDULE_TARGETS = 10_000
+# Bound start_at so derived occurrences stay far inside datetime's year 1-9999 range.
+MIN_SCHEDULE_START = datetime(1970, 1, 1, tzinfo=UTC)
+MAX_SCHEDULE_START = datetime(3000, 1, 1, tzinfo=UTC)
 ScheduleFrequency = Literal['once', 'hourly', 'daily', 'weekly', 'monthly']
 OverlapPolicy = Literal['skip', 'queue']
 DispatchState = Literal['reserved', 'queued', 'running', 'cancelling', 'completed', 'failed', 'cancelled']
@@ -53,7 +56,12 @@ class ScheduleTiming(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     frequency: ScheduleFrequency = Field(description='Run once, hourly, daily, weekly, or monthly.')
-    start_at: datetime = Field(description='First eligible run time. An explicit UTC offset is required.')
+    start_at: datetime = Field(
+        description=(
+            'First eligible run time. An explicit UTC offset is required, and the instant must fall on or after '
+            '1970-01-01T00:00:00Z and before 3000-01-01T00:00:00Z.'
+        )
+    )
     timezone: str = Field(default='UTC', description='IANA timezone used for calendar wall-clock recurrence.')
     interval: int = Field(default=1, ge=1, le=365, description='Number of frequency units between occurrences.')
     weekdays: list[int] = Field(
@@ -67,6 +75,12 @@ class ScheduleTiming(BaseModel):
     def require_aware_start(cls, value: datetime) -> datetime:
         if value.tzinfo is None or value.utcoffset() is None:
             raise ValueError('start_at must include a UTC offset')
+        try:
+            start = value.astimezone(UTC)
+        except OverflowError:
+            start = None
+        if start is None or not MIN_SCHEDULE_START <= start < MAX_SCHEDULE_START:
+            raise ValueError('start_at must be on or after 1970-01-01T00:00:00Z and before 3000-01-01T00:00:00Z')
         return value
 
     @field_validator('timezone')
@@ -234,14 +248,27 @@ class ScheduleCreate(BaseModel):
         return self
 
 
+class InvalidStoredScheduleError(RuntimeError):
+    """A stored schedule no longer validates and cannot be resumed or dispatched until it is replaced."""
+
+    def __init__(self) -> None:
+        super().__init__('Stored schedule is no longer valid; replace it or delete it')
+
+
 class ScheduleResponse(BaseModel):
     model_config = ConfigDict(extra='forbid')
 
     schedule_id: str
     name: str
     targets: list[str]
-    run: RunRequest
-    timing: ScheduleTiming
+    run: RunRequest | dict[str, Any] = Field(
+        union_mode='left_to_right',
+        description='Validated run template, or the stored template as saved when validation_error is set.',
+    )
+    timing: ScheduleTiming | dict[str, Any] = Field(
+        union_mode='left_to_right',
+        description='Validated recurrence timing, or the stored timing as saved when validation_error is set.',
+    )
     enabled: bool
     overlap_policy: OverlapPolicy
     created_at: str
@@ -250,6 +277,25 @@ class ScheduleResponse(BaseModel):
     upcoming_occurrences: list[str]
     last_run_at: str | None
     last_error: str | None
+    validation_error: str | None = Field(
+        default=None,
+        description=(
+            'Why the stored run template or timing no longer validates. The scheduler pauses such a schedule and '
+            'it cannot be resumed or run until it is replaced.'
+        ),
+    )
+
+    @model_validator(mode='after')
+    def require_validated_parts(self) -> Self:
+        if self.validation_error is None and not (isinstance(self.run, RunRequest) and isinstance(self.timing, ScheduleTiming)):
+            raise ValueError('a schedule without validation_error must have a valid run template and timing')
+        return self
+
+    def valid_template(self) -> tuple[RunRequest, ScheduleTiming]:
+        """Return the validated run template and timing, or fail closed for an invalid stored schedule."""
+        if self.validation_error is None and isinstance(self.run, RunRequest) and isinstance(self.timing, ScheduleTiming):
+            return self.run, self.timing
+        raise InvalidStoredScheduleError
 
 
 class ScheduleDispatchResponse(BaseModel):

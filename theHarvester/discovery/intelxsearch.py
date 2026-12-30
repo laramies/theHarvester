@@ -156,7 +156,8 @@ class SearchIntelx:
             normalized_hostname = normalize_scoped_hostname(parsed.hostname, self.word)
             if normalized_hostname:
                 hostnames.add(normalized_hostname)
-                if parsed.scheme in {'http', 'https'} and parsed.netloc:
+                # Leaked selectors often embed credentials; never retain a URL with userinfo.
+                if parsed.scheme in {'http', 'https'} and parsed.netloc and parsed.username is None and parsed.password is None:
                     urls.add(selector)
         self.emails = sorted(emails)
         self.urls = sorted(urls)

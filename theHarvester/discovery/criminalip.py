@@ -53,16 +53,17 @@ class SearchCriminalIP:
         self.totalhosts.add(normalized)
         return True
 
-    def _add_host_from_url(self, url: str | None) -> None:
+    def _add_host_from_url(self, url: str | None) -> bool:
+        """Record an in-scope URL host and report whether the URL belongs to the target."""
         if not isinstance(url, str) or not url:
-            return
+            return False
         parsed_url = urlparse(url)
         netloc = parsed_url.netloc
         if not netloc:
-            return
+            return False
         if '@' in netloc:
             netloc = netloc.rsplit('@', 1)[1]
-        self._add_host(netloc)
+        return self._add_host(netloc)
 
     def _add_ip(self, ip: str | None) -> None:
         if isinstance(ip, str) and ip.strip():
@@ -77,7 +78,8 @@ class SearchCriminalIP:
 
     def _collect_hosts_from_value(self, value) -> None:
         if isinstance(value, str):
-            self._add_host(value.split()[0].rstrip('.'))
+            if tokens := value.split():
+                self._add_host(tokens[0].rstrip('.'))
             return
         if isinstance(value, list):
             for item in value:
@@ -131,7 +133,8 @@ class SearchCriminalIP:
         if report := self._provider_status_report(response.body, 'scan'):
             return report
 
-        scan_id = response.body.get('data', {}).get('scan_id')
+        scan_data = response.body.get('data')
+        scan_id = scan_data.get('scan_id') if isinstance(scan_data, dict) else None
         if scan_id is None:
             logger.info('CriminalIP scan response did not include a scan_id')
             return SourceExecutionReport('failed', 'invalid-response')
@@ -157,7 +160,8 @@ class SearchCriminalIP:
             if report := self._provider_status_report(status, 'status'):
                 return report
 
-            scan_percentage = status.get('data', {}).get('scan_percentage')
+            status_data = status.get('data')
+            scan_percentage = status_data.get('scan_percentage') if isinstance(status_data, dict) else None
             if scan_percentage is None:
                 logger.info('CriminalIP status response did not include scan_percentage')
                 return SourceExecutionReport('failed', 'invalid-response')
@@ -226,14 +230,15 @@ class SearchCriminalIP:
             except Exception as e:
                 logger.info(f'CriminalIP connected-domain parsing failed with {type(e).__name__}')
 
+        # Connected IPs include third-party infrastructure the scanned page contacted.
+        # Keep an address and its ASN only when the provider ties it to an in-scope host.
         for ip_info in data.get('connected_ip_info', []):
             if not isinstance(ip_info, dict):
                 continue
-            self._add_asn(ip_info.get('asn'))
             domains = [sub.get('domain') for sub in ip_info.get('domain_list', []) if isinstance(sub, dict)]
-            for sub in domains:
-                if self._add_host(sub):
-                    self._add_ip(ip_info.get('ip'))
+            if any([self._add_host(sub) for sub in domains]):
+                self._add_ip(ip_info.get('ip'))
+                self._add_asn(ip_info.get('asn'))
 
         for subdomain in data.get('subdomains', []):
             if isinstance(subdomain, dict):
@@ -245,10 +250,6 @@ class SearchCriminalIP:
                 cookie_domain = cookie.get('domain')
                 if isinstance(cookie_domain, str):
                     self._add_host(cookie_domain.lstrip('.'), include_root=False)
-
-        for connected_ip in data.get('connected_ip', []):
-            if isinstance(connected_ip, dict):
-                self._add_ip(connected_ip.get('ip'))
 
         for mapped_ip in data.get('mapped_ip', []):
             if isinstance(mapped_ip, dict):
@@ -283,11 +284,10 @@ class SearchCriminalIP:
         for domain_list in data.get('domain_list', []):
             if not isinstance(domain_list, dict):
                 continue
-            self._add_asn(domain_list.get('asn'))
             domains = [sub.get('domain') for sub in domain_list.get('domain_list', []) if isinstance(sub, dict)]
-            for sub in domains:
-                if self._add_host(sub):
-                    self._add_ip(domain_list.get('ip'))
+            if any([self._add_host(sub) for sub in domains]):
+                self._add_ip(domain_list.get('ip'))
+                self._add_asn(domain_list.get('asn'))
 
         for html_page_links in data.get('html_page_link_domains', []):
             if not isinstance(html_page_links, dict):
@@ -309,11 +309,12 @@ class SearchCriminalIP:
         for log in network_logs:
             if not isinstance(log, dict):
                 continue
-            self._add_host_from_url(log.get('url'))
+            if not self._add_host_from_url(log.get('url')):
+                continue
             self._add_asn(log.get('as_number'))
             ip_port = log.get('ip_port')
             if isinstance(ip_port, str) and ':' in ip_port:
-                self._add_ip(ip_port.rsplit(':', 1)[0])
+                self._add_ip(ip_port.rsplit(':', 1)[0].strip('[]'))
 
         for redirects in data.get('page_redirections', []):
             if isinstance(redirects, dict):

@@ -104,6 +104,16 @@
 .source-option.is-unready { opacity: 0.55; }
 .source-option strong { display: block; font-size: 0.9rem; }
 .source-option small { display: block; font-size: 0.74rem; }
+.preserved-sources {
+  margin: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid color-mix(in oklch, var(--warning) 55%, transparent);
+  border-radius: 0.6rem;
+  background: var(--warning-soft);
+  font-size: 0.85rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
 
 .schedule-grid { display: grid; gap: 0.8rem; }
 .schedule-grid.three { grid-template-columns: repeat(3, minmax(0, 1fr)); }

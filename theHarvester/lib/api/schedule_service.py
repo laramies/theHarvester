@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Callable
@@ -23,6 +24,8 @@ ScheduleStoreFactory = Callable[[], ScheduleStore]
 RunStoreFactory = Callable[[], RunStore]
 EnabledCheck = Callable[[], bool]
 _LOGGER = logging.getLogger(__name__)
+SCHEDULER_RETRY_SECONDS = 1.0
+SCHEDULER_MAX_RETRY_SECONDS = 60.0
 
 
 def _log_task_failure(task: asyncio.Task[None]) -> None:
@@ -63,6 +66,7 @@ class ScheduleDispatcher:
         schedule = await self.schedule_store.get(schedule_id)
         if schedule is None:
             return None
+        schedule.valid_template()
         if not self.worker.enabled or not self.worker.available:
             raise RuntimeError('theHarvester execution worker is unavailable')
         return await self._enqueue_targets(schedule, scheduled_for=utc_now_datetime(), raise_on_all_invalid=True)
@@ -70,6 +74,15 @@ class ScheduleDispatcher:
     async def dispatch_claimed(self, schedule: ScheduleResponse, owner_id: str) -> None:
         if not await self.schedule_store.renew_claim(schedule.schedule_id, owner_id):
             raise RuntimeError('Scheduler lost its occurrence claim before dispatching scheduled runs')
+        if schedule.validation_error is not None:
+            _LOGGER.warning('Pausing schedule %s because its stored template is no longer valid', schedule.schedule_id)
+            await self.schedule_store.pause_invalid_claim(
+                schedule.schedule_id,
+                owner_id,
+                error=f'Schedule paused because it is no longer valid: {schedule.validation_error}',
+            )
+            return
+        _run, timing = schedule.valid_template()
         if schedule.next_run_at is None:
             await self.schedule_store.complete_claim(
                 schedule.schedule_id,
@@ -97,7 +110,7 @@ class ScheduleDispatcher:
             claim_owner=owner_id,
         )
         if schedule.overlap_policy == 'skip' and active:
-            next_run = schedule.timing.next_future_after(scheduled_for)
+            next_run = timing.next_future_after(scheduled_for)
             await self.schedule_store.complete_claim(
                 schedule.schedule_id,
                 owner_id,
@@ -108,7 +121,7 @@ class ScheduleDispatcher:
             return
 
         dispatch = await self._enqueue_targets(schedule, scheduled_for=scheduled_for, claim_owner=owner_id)
-        next_run = schedule.timing.next_future_after(scheduled_for)
+        next_run = timing.next_future_after(scheduled_for)
         errors = list(dispatch.errors)
         if not dispatch.run_ids and dispatch.skipped_targets:
             errors.append('Every target was already reserved for this occurrence')
@@ -182,7 +195,8 @@ class ScheduleDispatcher:
         validation_failure_count = 0
         first_validation_error: ValidationError | None = None
         attempted_count = 0
-        template: dict[str, Any] = schedule.run.model_dump()
+        run_template, _timing = schedule.valid_template()
+        template: dict[str, Any] = run_template.model_dump()
         dispatches = await self.schedule_store.reserve_dispatches(
             schedule.schedule_id,
             scheduled_for,
@@ -355,23 +369,42 @@ class SchedulerService:
         except TimeoutError:
             pass
 
+    async def _scheduler_iteration(self, session: _SchedulerSession, dispatcher: ScheduleDispatcher) -> None:
+        claimed = await session.store.claim_due(session.owner_id, limit=1)
+        if not claimed:
+            await self._wait_for_work(session)
+            return
+        for schedule in claimed:
+            if session.stop_event.is_set():
+                break
+            try:
+                await dispatcher.dispatch_claimed(schedule, session.owner_id)
+            except Exception as error:
+                _LOGGER.warning(
+                    'Deferring schedule %s after a dispatch failure: %s',
+                    schedule.schedule_id,
+                    type(error).__name__,
+                )
+                await session.store.defer_claim(
+                    schedule.schedule_id,
+                    session.owner_id,
+                    seconds=60,
+                    error=f'{type(error).__name__}: {error}',
+                )
+
     async def _scheduler_loop(self, session: _SchedulerSession) -> None:
         dispatcher = self.dispatcher(session.store, self._run_store_factory())
         await session.store.initialize()
+        consecutive_failures = 0
         while not session.stop_event.is_set():
-            claimed = await session.store.claim_due(session.owner_id, limit=1)
-            if claimed:
-                for schedule in claimed:
-                    if session.stop_event.is_set():
-                        break
-                    try:
-                        await dispatcher.dispatch_claimed(schedule, session.owner_id)
-                    except Exception as error:
-                        await session.store.defer_claim(
-                            schedule.schedule_id,
-                            session.owner_id,
-                            seconds=60,
-                            error=f'{type(error).__name__}: {error}',
-                        )
-                continue
-            await self._wait_for_work(session)
+            try:
+                await self._scheduler_iteration(session, dispatcher)
+            except Exception:
+                # One failed claim, dispatch bookkeeping, or store read must not stop every other schedule.
+                consecutive_failures += 1
+                delay = min(SCHEDULER_MAX_RETRY_SECONDS, SCHEDULER_RETRY_SECONDS * 2 ** min(consecutive_failures - 1, 8))
+                _LOGGER.exception('Scheduler iteration failed; retrying in %.1f seconds', delay)
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(session.stop_event.wait(), timeout=delay)
+            else:
+                consecutive_failures = 0

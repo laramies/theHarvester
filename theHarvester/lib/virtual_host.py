@@ -9,6 +9,7 @@ import logging
 import math
 import re
 import secrets
+import ssl
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Literal, Self, cast
 from urllib.parse import urlsplit
@@ -257,27 +258,52 @@ class VirtualHostObservation:
         if not isinstance(body_truncated, bool) or not isinstance(reflection_normalized, bool):
             raise ValueError('virtual-host record has invalid body flags')
         context_phase = record.get('context_phase')
-        if context_phase != 'body':
-            raise ValueError('virtual-host context evidence must reach the response body')
         context_status = record.get('context_status')
-        if isinstance(context_status, bool) or not isinstance(context_status, int) or not 100 <= context_status <= 599:
-            raise ValueError('virtual-host record has an invalid context HTTP status')
         context_location = record.get('context_location')
-        if context_location is not None and not isinstance(context_location, str):
-            raise ValueError('virtual-host record has an invalid context location')
         context_body_sha256 = record.get('context_body_sha256')
-        if (
-            not isinstance(context_body_sha256, str)
-            or len(context_body_sha256) != 64
-            or any(character not in '0123456789abcdef' for character in context_body_sha256)
-        ):
-            raise ValueError('virtual-host record has an invalid context body digest')
         context_body_size = record.get('context_body_size')
-        if isinstance(context_body_size, bool) or not isinstance(context_body_size, int) or context_body_size < 0:
-            raise ValueError('virtual-host record has an invalid context body size')
         context_body_truncated = record.get('context_body_truncated')
-        if not isinstance(context_body_truncated, bool):
-            raise ValueError('virtual-host record has an invalid context body flag')
+        context_fingerprint: _Fingerprint | None = None
+        if context_phase == 'tls':
+            if parsed.scheme != 'https':
+                raise ValueError('virtual-host context can stop at TLS only for an HTTPS endpoint')
+            if any(
+                value is not None
+                for value in (
+                    context_status,
+                    context_location,
+                    context_body_sha256,
+                    context_body_size,
+                    context_body_truncated,
+                )
+            ):
+                raise ValueError('virtual-host context that stopped at TLS must not carry response evidence')
+        elif context_phase != 'body':
+            raise ValueError('virtual-host context evidence must reach the response body or stop at HTTPS TLS')
+        else:
+            if isinstance(context_status, bool) or not isinstance(context_status, int) or not 100 <= context_status <= 599:
+                raise ValueError('virtual-host record has an invalid context HTTP status')
+            if context_location is not None and not isinstance(context_location, str):
+                raise ValueError('virtual-host record has an invalid context location')
+            if (
+                not isinstance(context_body_sha256, str)
+                or len(context_body_sha256) != 64
+                or any(character not in '0123456789abcdef' for character in context_body_sha256)
+            ):
+                raise ValueError('virtual-host record has an invalid context body digest')
+            if isinstance(context_body_size, bool) or not isinstance(context_body_size, int) or context_body_size < 0:
+                raise ValueError('virtual-host record has an invalid context body size')
+            if not isinstance(context_body_truncated, bool):
+                raise ValueError('virtual-host record has an invalid context body flag')
+            context_fingerprint = _Fingerprint(
+                phase='body',
+                status=context_status,
+                location=context_location,
+                body_sha256=context_body_sha256,
+                body_size=context_body_size,
+                body_truncated=context_body_truncated,
+                error_type=None,
+            )
         control_phase = record.get('control_phase')
         if control_phase != 'body':
             raise ValueError('virtual-host control evidence must reach the response body')
@@ -333,15 +359,6 @@ class VirtualHostObservation:
             body_truncated=body_truncated,
             error_type=None,
         )
-        context_fingerprint = _Fingerprint(
-            phase='body',
-            status=context_status,
-            location=context_location,
-            body_sha256=context_body_sha256,
-            body_size=context_body_size,
-            body_truncated=context_body_truncated,
-            error_type=None,
-        )
         control_fingerprint = _Fingerprint(
             phase='body',
             status=control_status,
@@ -379,12 +396,12 @@ class VirtualHostObservation:
             distinct_signals=tuple(signals_value),
             reflection_normalized=reflection_normalized,
             needs_confirmation=False,
-            context_phase='body',
-            context_status=context_status,
-            context_location=context_location,
-            context_body_sha256=context_body_sha256,
-            context_body_size=context_body_size,
-            context_body_truncated=context_body_truncated,
+            context_phase=cast('ProbePhase', context_phase),
+            context_status=cast('int | None', context_status),
+            context_location=cast('str | None', context_location),
+            context_body_sha256=cast('str | None', context_body_sha256),
+            context_body_size=cast('int | None', context_body_size),
+            context_body_truncated=cast('bool | None', context_body_truncated),
             control_phase=cast('ProbePhase', control_phase),
             control_status=control_status,
             control_location=control_location,
@@ -513,26 +530,30 @@ def _fingerprint_signals(candidate: _Fingerprint, baseline: _Fingerprint) -> tup
 
 def _classify_fingerprints(
     candidate: _Fingerprint,
-    context: _Fingerprint,
+    context: _Fingerprint | None,
     controls: tuple[_Fingerprint, ...],
     confirmation: _Fingerprint | None = None,
 ) -> tuple[VirtualHostClassification, tuple[str, ...], bool, bool]:
+    """Classify a candidate against its baselines.
+
+    ``context`` is ``None`` when the literal-IP HTTPS context cannot exist for the
+    endpoint (see ``_context_unavailable``). The candidate is then compared with
+    the stable unknown-host controls alone; every other rule is unchanged.
+    """
     if len(controls) < VHOST_CONTROL_COUNT:
         raise ValueError('virtual-host classification requires at least three controls')
     controls_are_stable = len(set(controls)) == 1 and _usable_fingerprint(controls[0])
-    if not controls_are_stable or not _usable_fingerprint(context) or not _usable_fingerprint(candidate):
+    context_is_usable = context is None or _usable_fingerprint(context)
+    if not controls_are_stable or not context_is_usable or not _usable_fingerprint(candidate):
         return 'indeterminate', (), False, False
-    control = controls[0]
-    matches_control = not candidate.body_truncated and not control.body_truncated and candidate == control
-    matches_context = not candidate.body_truncated and not context.body_truncated and candidate == context
-    if matches_control or matches_context:
+    baselines = (controls[0],) if context is None else (controls[0], context)
+    if any(not candidate.body_truncated and not baseline.body_truncated and candidate == baseline for baseline in baselines):
         return 'default', (), False, False
-    control_signals = _fingerprint_signals(candidate, control)
-    context_signals = _fingerprint_signals(candidate, context)
-    distinct_signals = tuple(signal for signal in _FINGERPRINT_SIGNALS if signal in set(control_signals) | set(context_signals))
-    if not control_signals or not context_signals:
+    baseline_signals = tuple(set(_fingerprint_signals(candidate, baseline)) for baseline in baselines)
+    distinct_signals = tuple(signal for signal in _FINGERPRINT_SIGNALS if any(signal in signals for signals in baseline_signals))
+    if not all(baseline_signals):
         return 'indeterminate', distinct_signals, False, False
-    needs_confirmation = set(control_signals) <= _BODY_SIGNALS or set(context_signals) <= _BODY_SIGNALS
+    needs_confirmation = any(signals <= _BODY_SIGNALS for signals in baseline_signals)
     if not needs_confirmation:
         return 'distinct', distinct_signals, False, False
     if confirmation is None:
@@ -553,6 +574,19 @@ def _authority(hostname: str, scheme: str, port: int) -> str:
 
 def _tls_verified(scheme: str, insecure: bool) -> bool | None:
     return None if scheme != 'https' else not insecure
+
+
+def _context_unavailable(endpoint: str, context: ProbeObservation) -> bool:
+    """Return whether an HTTPS endpoint cannot provide a literal-IP context response.
+
+    The context request sends no SNI, and with verification enabled the certificate
+    is checked against the bare IP. A TLS-phase failure therefore usually means the
+    certificate has no IP SAN or the server requires SNI. That is a property of the
+    literal-IP request, not a server response that a candidate could match, so the
+    candidate is compared with the unknown-host controls alone. Candidate and control
+    requests keep their own SNI and the request's verification setting.
+    """
+    return urlsplit(endpoint).scheme == 'https' and context.phase == 'tls' and context.error_type is not None
 
 
 async def _probe(
@@ -581,7 +615,7 @@ async def _probe(
                     if not chunk:
                         break
                     body.extend(chunk)
-            except (TimeoutError, aiohttp.ClientError) as error:
+            except (TimeoutError, aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as error:
                 return ProbeObservation(
                     hostname=probe_hostname,
                     http_host=http_host,
@@ -613,9 +647,13 @@ async def _probe(
             tls_verified=_tls_verified(parsed.scheme, request.insecure),
             error_type=type(error).__name__,
         )
-    except aiohttp.ClientError as error:
+    except (aiohttp.ClientError, OSError, asyncio.IncompleteReadError) as error:
         phase: ProbePhase = (
-            'tls' if 'ssl' in type(error).__name__.lower() or 'certificate' in type(error).__name__.lower() else 'connect'
+            'tls'
+            if isinstance(error, ssl.SSLError)
+            or 'ssl' in type(error).__name__.lower()
+            or 'certificate' in type(error).__name__.lower()
+            else 'connect'
         )
         return ProbeObservation(
             hostname=probe_hostname,
@@ -735,7 +773,8 @@ async def discover_virtual_hosts(
                     request_count += 1
                     context = await _probe(session, request, None)
                     assert context is not None
-                    record_request_errors((context,))
+                    if not _context_unavailable(request.endpoint, context):
+                        record_request_errors((context,))
                     used_names = set(request.candidates)
                     for candidate in request.candidates:
                         shape = _candidate_shape(candidate, request.scope)
@@ -1109,7 +1148,7 @@ def classify_virtual_host(
     *,
     confirmation: ProbeObservation | None = None,
 ) -> VirtualHostObservation:
-    context_fingerprint = _normalize(context)[0]
+    context_fingerprint = None if _context_unavailable(endpoint, context) else _normalize(context)[0]
     control_fingerprints = tuple(_normalize(control)[0] for control in controls)
     candidate_fingerprint, normalized_location, reflection_normalized = _normalize(candidate)
     confirmation_fingerprint: _Fingerprint | None = None
@@ -1145,12 +1184,12 @@ def classify_virtual_host(
         distinct_signals=distinct_signals,
         reflection_normalized=reflection_normalized,
         needs_confirmation=needs_confirmation,
-        context_phase=context_fingerprint.phase,
-        context_status=context_fingerprint.status,
-        context_location=context_fingerprint.location,
-        context_body_sha256=context_fingerprint.body_sha256,
-        context_body_size=context_fingerprint.body_size,
-        context_body_truncated=context_fingerprint.body_truncated,
+        context_phase=context.phase if context_fingerprint is None else context_fingerprint.phase,
+        context_status=context_fingerprint.status if context_fingerprint is not None else None,
+        context_location=context_fingerprint.location if context_fingerprint is not None else None,
+        context_body_sha256=context_fingerprint.body_sha256 if context_fingerprint is not None else None,
+        context_body_size=context_fingerprint.body_size if context_fingerprint is not None else None,
+        context_body_truncated=context_fingerprint.body_truncated if context_fingerprint is not None else None,
         control_phase=control_fingerprint.phase if control_fingerprint is not None else None,
         control_status=control_fingerprint.status if control_fingerprint is not None else None,
         control_location=control_fingerprint.location if control_fingerprint is not None else None,

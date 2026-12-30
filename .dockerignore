@@ -13,9 +13,13 @@ theHarvester/data/proxies.yaml
 .venv/
 .uv-cache/
 __pycache__/
+**/__pycache__/
 *.py[cod]
+**/*.py[cod]
 *.sqlite*
+**/*.sqlite*
 *.db
+**/*.db
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/

@@ -14,13 +14,13 @@ Select only the providers needed for the task. Do not treat a provider key, bug-
 | --- | --- | --- |
 | `-r`, `--dns-resolve` | Resolver-facing | Resolves discovered names to A, AAAA, and CNAME records. |
 | `-n`, `--dns-lookup` | Resolver-facing | Performs reverse DNS across discovered `/24` ranges. |
-| `-c`, `--dns-brute` | Resolver-facing | Tries candidate subdomains against DNS. |
+| `-c`, `--dns-brute` | Resolver-facing | Tries candidate subdomains against DNS plus randomized per-parent wildcard control queries. |
 | `-t`, `--take-over` | Target-facing | Checks discovered hosts for takeover indicators. |
 | `-s`, `--shodan` | Provider-facing | Enriches discovered hosts through Shodan. |
 | `--routeviews` | Provider-facing | Queries RouteViews for external routing relationships. |
 | `--vhost`, `--vhost-*` | Target-facing | Probes literal IP endpoints with candidate SNI and HTTP `Host` values. |
 | `--screenshot DIR` | Target-facing | Opens discovered web services in a browser. |
-| `-a`, `--api-scan` | Target-facing | Requests common API paths from the target. |
+| `-a`, `--api-scan` | Target-facing | Default scans may send up to two randomized control requests. Custom wordlists skip these controls. Same-host redirects can reach unlisted paths. |
 
 ### DNS actions
 
@@ -29,6 +29,12 @@ Hostname resolution deduplicates discovered names, then queries A, AAAA, and CNA
 Reverse DNS deduplicates addresses across overlapping `/24` ranges. It uses a separate run-wide phase with up to 20 active PTR jobs and per-query timeouts, but no default request-count or runtime ceiling.
 
 Use `--dns-resolvers IPS_OR_FILE` to select resolver addresses for DNS brute force, reverse lookup, or recursive DNS without enabling hostname resolution. `--dns-resolve [IPS_OR_FILE]` selects resolvers and enables hostname resolution.
+
+DNS brute force (`-c`, `--dns-brute`) generates randomized nonexistent control labels under each parent domain to detect wildcard DNS baselines and filter out wildcard-indistinguishable guesses. If validation fails, the action records an incomplete result and withholds unvalidated names and addresses from findings and subsequent actions.
+
+### API-path scanning
+
+Default API-path scans may send up to two randomized control requests before checking common paths. With `-w FILE` or `exact_paths=True`, only listed paths are used as starting points and no randomized controls are sent. Same-host redirects can still reach paths outside that list. Confirm that those requests are authorized.
 
 ### RouteViews
 

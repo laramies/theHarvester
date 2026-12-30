@@ -6,9 +6,10 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import ValidationError
 
 from .auth import get_api_key
-from .runs import canonical_run_sources
+from .runs import MAX_PAGE_OFFSET, canonical_run_sources
 from .runtime import get_scheduler
 from .schedule_models import (
+    InvalidStoredScheduleError,
     ScheduleCreate,
     ScheduleDispatchRecord,
     ScheduleDispatchResponse,
@@ -24,7 +25,17 @@ router = APIRouter(prefix='/api/v1/schedules', tags=['Schedules'])
 def _canonicalize_schedule(request: ScheduleCreate) -> ScheduleCreate:
     data = request.model_dump()
     data['run']['sources'] = canonical_run_sources(request.run.sources)
-    return ScheduleCreate.model_validate(data)
+    try:
+        return ScheduleCreate.model_validate(data)
+    except ValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=error.errors(include_url=False, include_context=False),
+        ) from error
+
+
+def _invalid_schedule_error(error: InvalidStoredScheduleError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(error))
 
 
 def _store_error(error: ScheduleStoreError) -> HTTPException:
@@ -35,7 +46,7 @@ def _store_error(error: ScheduleStoreError) -> HTTPException:
 async def list_schedules(
     _api_key: Annotated[str, Depends(get_api_key)],
     limit: Annotated[int, Query(ge=1, le=500)] = 100,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE_OFFSET)] = 0,
 ) -> list[ScheduleResponse]:
     try:
         return await ScheduleStore().list_schedules(limit=limit, offset=offset)
@@ -141,6 +152,8 @@ async def resume_schedule(
 ) -> ScheduleResponse:
     try:
         schedule = await ScheduleStore().set_enabled(schedule_id, True)
+    except InvalidStoredScheduleError as error:
+        raise _invalid_schedule_error(error) from error
     except ScheduleStoreError as error:
         raise _store_error(error) from error
     if schedule is None:
@@ -162,6 +175,8 @@ async def run_schedule_now(
         )
     try:
         dispatch = await scheduler.dispatcher().dispatch_now(schedule_id)
+    except InvalidStoredScheduleError as error:
+        raise _invalid_schedule_error(error) from error
     except ValidationError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -180,7 +195,7 @@ async def list_schedule_dispatches(
     scheduler: Annotated[SchedulerService, Depends(get_scheduler)],
     _api_key: Annotated[str, Depends(get_api_key)],
     limit: Annotated[int, Query(ge=1, le=5000)] = 500,
-    offset: Annotated[int, Query(ge=0)] = 0,
+    offset: Annotated[int, Query(ge=0, le=MAX_PAGE_OFFSET)] = 0,
 ) -> list[ScheduleDispatchRecord]:
     store = ScheduleStore()
     try:

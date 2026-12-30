@@ -284,4 +284,111 @@ async def test_transport_failure_without_a_response(monkeypatch) -> None:
     assert await criminalip.SearchCriminalIP('example.com').process() == SourceExecutionReport('failed', 'transport-error')
 
 
+@pytest.mark.asyncio
+async def test_parser_keeps_only_addresses_and_asns_tied_to_the_target(monkeypatch) -> None:
+    monkeypatch.setattr(criminalip.Core, 'criminalip_key', lambda: 'test-key')
+    search = criminalip.SearchCriminalIP('example.com')
+    payload = {
+        'data': {
+            'connected_ip': [{'ip': '198.51.100.99'}],
+            'connected_ip_info': [
+                {'asn': '64496', 'ip': '192.0.2.34', 'domain_list': [{'domain': 'mail.example.com'}]},
+                {'asn': '64497', 'ip': '198.51.100.50', 'domain_list': [{'domain': 'cdn.example.net'}]},
+            ],
+            'dns_record': {
+                'dns_record_type_a': {'ipv4': [{'ip': '192.0.2.10'}], 'ipv6': ['2001:db8::10']},
+                'dns_record_type_txt': ['', '   ', 'v=spf1 -all'],
+                'dns_record_type_ns': ['ns1.example.com.'],
+            },
+            'domain_list': [
+                {'asn': '64498', 'ip': '192.0.2.40', 'domain_list': [{'domain': 'shop.example.com'}]},
+                {'asn': '64499', 'ip': '198.51.100.60', 'domain_list': [{'domain': 'tracker.example.org'}]},
+            ],
+            'mapped_ip': [{'ip': '203.0.113.10'}],
+            'network_logs': {
+                'data': [
+                    {'url': 'https://static.example.com/app.js', 'as_number': '64500', 'ip_port': '192.0.2.50:443'},
+                    {'url': 'https://[2001:db8::1]/', 'as_number': '64501', 'ip_port': '[2001:db8::1]:443'},
+                    {'url': 'https://analytics.example.net/t.js', 'as_number': '64502', 'ip_port': '198.51.100.70:443'},
+                    {'url': 'https://edge.example.com/', 'as_number': '64503', 'ip_port': '[2001:db8::50]:443'},
+                ]
+            },
+        }
+    }
+
+    await search.parser(payload)
+
+    assert await search.get_hostnames() == {
+        'edge.example.com',
+        'mail.example.com',
+        'ns1.example.com',
+        'shop.example.com',
+        'static.example.com',
+    }
+    assert await search.get_ips() == {
+        '192.0.2.10',
+        '192.0.2.34',
+        '192.0.2.40',
+        '192.0.2.50',
+        '2001:db8::10',
+        '2001:db8::50',
+        '203.0.113.10',
+    }
+    assert await search.get_asns() == {'64496', '64498', '64500', '64503'}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('scan_body', 'status_body'),
+    [
+        ({'status': 200, 'data': None}, None),
+        ({'status': 200, 'data': {'scan_id': 12345}}, {'status': 200, 'data': None}),
+    ],
+)
+async def test_null_data_is_an_invalid_response(monkeypatch, scan_body, status_body) -> None:
+    monkeypatch.setattr(criminalip.Core, 'criminalip_key', lambda: 'test-key')
+    monkeypatch.setattr(criminalip.Core, 'get_user_agent', lambda: 'test-agent')
+
+    async def fake_post_fetch(*_args, **_kwargs):
+        return FetcherResponse(body=scan_body, status=200, headers={})
+
+    async def fake_fetch(*_args, **_kwargs):
+        return FetcherResponse(body=status_body, status=200, headers={})
+
+    monkeypatch.setattr(criminalip.AsyncFetcher, 'post_fetch', fake_post_fetch)
+    monkeypatch.setattr(criminalip.AsyncFetcher, 'fetch', fake_fetch)
+
+    report = await criminalip.SearchCriminalIP('example.com').process()
+
+    assert report == SourceExecutionReport('failed', 'invalid-response')
+
+
+@pytest.mark.asyncio
+async def test_empty_dns_text_record_does_not_abort_the_report(monkeypatch) -> None:
+    monkeypatch.setattr(criminalip.Core, 'criminalip_key', lambda: 'test-key')
+    monkeypatch.setattr(criminalip.Core, 'get_user_agent', lambda: 'test-agent')
+    report_body = {
+        'status': 200,
+        'data': {
+            'dns_record': {'dns_record_type_txt': [''], 'dns_record_type_cname': ['www.example.com.']},
+            'subdomains': [{'subdomain_name': 'api.example.com'}],
+        },
+    }
+
+    async def fake_post_fetch(*_args, **_kwargs):
+        return FetcherResponse(body={'status': 200, 'data': {'scan_id': 12345}}, status=200, headers={})
+
+    async def fake_fetch(*_args, url, **_kwargs):
+        if '/v1/domain/status/' in url:
+            return FetcherResponse(body={'status': 200, 'data': {'scan_percentage': 100}}, status=200, headers={})
+        return FetcherResponse(body=report_body, status=200, headers={})
+
+    monkeypatch.setattr(criminalip.AsyncFetcher, 'post_fetch', fake_post_fetch)
+    monkeypatch.setattr(criminalip.AsyncFetcher, 'fetch', fake_fetch)
+    search = criminalip.SearchCriminalIP('example.com')
+
+    assert await search.process() is None
+    assert await search.get_hostnames() == {'api.example.com', 'www.example.com'}
+
+
 pytestmark = pytest.mark.provider_contract('criminalip')

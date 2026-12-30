@@ -1,13 +1,17 @@
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
+from aiohttp import web
 
 from theHarvester.discovery import rocketreach
 from theHarvester.discovery.constants import MissingKey
-from theHarvester.lib.core import FetcherResponse
+from theHarvester.lib.core import AsyncFetcher, FetcherResponse
 from theHarvester.lib.source_execution import SourceExecutionReport
+
+_REAL_OPEN_SESSION = AsyncFetcher.__dict__['open_session']
 
 
 @pytest.fixture(autouse=True)
@@ -52,8 +56,9 @@ async def test_do_search_uses_people_data_endpoint_and_start_pagination(
 
     calls = []
 
-    async def fake_post_fetch(url, headers=None, data=None, json=False, **kwargs):
-        calls.append((url, headers, data, json, kwargs))
+    async def fake_post_fetch(url, headers=None, json=False, json_body=None, **kwargs):
+        assert 'data' not in kwargs
+        calls.append((url, headers, json_body, json, kwargs))
         if len(calls) == 1:
             first_page_profiles = []
             for index in range(100):
@@ -113,8 +118,8 @@ async def test_do_search_stops_on_throttling_message(monkeypatch) -> None:
 
     calls = []
 
-    async def fake_post_fetch(url, headers=None, data=None, json=False, **kwargs):
-        calls.append((url, data))
+    async def fake_post_fetch(url, headers=None, json=False, json_body=None, **kwargs):
+        calls.append((url, json_body))
         return FetcherResponse({'detail': 'Request was throttled. Credits will become available in 10 seconds.'}, 200, {})
 
     monkeypatch.setattr(rocketreach.AsyncFetcher, 'post_fetch', fake_post_fetch)
@@ -187,6 +192,42 @@ async def test_search_cancellation_propagates(monkeypatch) -> None:
 
     with pytest.raises(asyncio.CancelledError, match='operator-stop'):
         await rocketreach.SearchRocketReach('example.com', 10).process(proxy=True)
+
+
+@pytest.mark.asyncio
+async def test_search_sends_query_as_json_body(monkeypatch: pytest.MonkeyPatch, unused_tcp_port: int) -> None:
+    """The provider must receive the nested query as JSON, not as a form-encoded body."""
+    monkeypatch.setattr(rocketreach.Core, 'rocketreach_key', lambda: 'test-key')
+    monkeypatch.setattr(rocketreach.Core, 'get_user_agent', lambda: 'test-agent')
+    monkeypatch.setattr(rocketreach.AsyncFetcher, 'open_session', _REAL_OPEN_SESSION)
+    received: list[tuple[str, str, bytes]] = []
+
+    async def person_search(request: web.Request) -> web.Response:
+        received.append((request.headers['Api-Key'], request.content_type, await request.read()))
+        profiles = [{'linkedin_url': 'https://linkedin.com/in/user0', 'emails': [{'email': 'user0@example.com'}]}]
+        return web.json_response({'profiles': profiles, 'pagination': {'total': 1}})
+
+    app = web.Application()
+    app.router.add_post('/api/v2/person/search', person_search)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', unused_tcp_port).start()
+        search = rocketreach.SearchRocketReach('example.com', 10)
+        search.baseurl = f'http://127.0.0.1:{unused_tcp_port}/api/v2/person/search'
+
+        report = await search.process()
+    finally:
+        await runner.cleanup()
+
+    assert report is None
+    assert len(received) == 1
+    api_key, content_type, body = received[0]
+    assert api_key == 'test-key'
+    assert content_type == 'application/json'
+    assert json.loads(body) == {'query': {'current_employer_domain': ['example.com']}, 'start': 0, 'page_size': 10}
+    assert await search.get_emails() == {'user0@example.com'}
+    assert await search.get_urls() == {'https://linkedin.com/in/user0'}
 
 
 pytestmark = pytest.mark.provider_contract('rocketreach')
