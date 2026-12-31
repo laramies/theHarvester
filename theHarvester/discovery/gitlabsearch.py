@@ -7,6 +7,7 @@ from theHarvester.discovery.provider_response import provider_http_error
 from theHarvester.lib.core import AsyncFetcher, Core, FetcherResponse
 from theHarvester.lib.hostnames import normalize_scoped_hostname
 from theHarvester.lib.source_execution import SourceExecutionReport
+from theHarvester.parsers.myparser import split_escapes
 
 logger = logging.getLogger(__name__)
 
@@ -51,18 +52,19 @@ class SearchGitlab:
         if not text:
             return domains
 
-        for candidate in re.findall(r'[a-zA-Z0-9.-]+', text):
+        for candidate in re.findall(r'[a-zA-Z0-9.-]+', split_escapes(text)):
             if domain := normalize_scoped_hostname(candidate.strip('.'), self.word):
                 domains.add(domain)
 
         return domains
 
     def _extract_emails_from_text(self, text: str) -> set:
-        """Extract email addresses that match the target domain."""
-        emails: set[str] = set()
-        if not text:
-            return emails
+        """Extract email addresses that match the target domain from free text."""
+        return self._match_emails(split_escapes(text)) if text else set()
 
+    def _match_emails(self, text: str) -> set:
+        """Match email addresses as written, without reading escapes."""
+        emails: set[str] = set()
         for candidate in re.findall(r'[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+', text):
             local_part, domain = candidate.lower().split('@', maxsplit=1)
             if normalized_domain := normalize_scoped_hostname(domain, self.word):
@@ -213,7 +215,7 @@ class SearchGitlab:
                     self.totalhosts.update(user_hosts)
                     user_emails: set[str] = set()
                     if public_email:
-                        user_emails = self._extract_emails_from_text(public_email)
+                        user_emails = self._match_emails(public_email)
                         self.totalemails.update(user_emails)
 
                     user_is_relevant = bool(user_hosts or user_emails)
