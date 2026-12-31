@@ -723,7 +723,7 @@ class SearchApiEndpoints:
         """
         try:
             try:
-                with open(self.wordlist, encoding='utf-8') as f:
+                with open(self.wordlist, encoding='utf-8-sig') as f:
                     raw_lines = f.readlines()
             except UnicodeDecodeError:
                 with open(self.wordlist, encoding='locale') as f:

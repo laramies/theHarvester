@@ -1453,3 +1453,18 @@ def test_wordlist_encoding(tmp_path, monkeypatch, payload, default_encoding, sys
     monkeypatch.setattr(locale, 'getpreferredencoding', lambda do_setlocale=True: default_encoding)
 
     assert scan._load_wordlist() == [expected]
+
+
+@pytest.mark.parametrize(
+    ('payload', 'expected'),
+    [
+        pytest.param(b'\xef\xbb\xbf/admin\n/login', ['/admin', '/login'], id='ascii'),
+        pytest.param(b'\xef\xbb\xbf/caf\xc3\xa9\n/login', ['/café', '/login'], id='non-ascii'),
+    ],
+)
+def test_wordlist_utf8_bom_is_ignored(tmp_path, payload: bytes, expected: list[str]) -> None:
+    wordlist = tmp_path / 'api_endpoints.txt'
+    wordlist.write_bytes(payload + b'\n')
+    scan = api_endpoints.SearchApiEndpoints('example.test', wordlist=str(wordlist), exact_paths=True)
+
+    assert scan._load_wordlist() == expected
