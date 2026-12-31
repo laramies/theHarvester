@@ -41,7 +41,8 @@ class DnsForce:
         self.dnsserver = dnsserver
         with DNS_NAMES.open('r', encoding='utf-8') as file:
             self.list = file.readlines()
-        self.list = [f'{word.strip()}.{self.domain}' for word in self.list]
+        target_domain = self.domain.strip().rstrip('.')
+        self.list = [f'{word.strip()}.{target_domain}' for word in self.list] if target_domain else []
 
     def _wildcard_parent(self, host: str) -> str:
         normalized_domain = self.domain.strip().lower().rstrip('.')

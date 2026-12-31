@@ -871,6 +871,11 @@ async def run_routeviews(
     )
 
 
+def target_suffixes(target: str) -> tuple[str, ...]:
+    """Return the target as typed, as the DNS checker writes it, and in the canonical form of discovered hosts."""
+    return target, target.strip().lower().rstrip('.') or target, normalize_scoped_hostname(target, target) or target
+
+
 async def run_dns_brute(
     *,
     word: str,
@@ -915,17 +920,18 @@ async def run_dns_brute(
     full_seen = set(full)
     all_seen = set(all_hosts)
     new_rows = set()
+    suffixes = target_suffixes(word)
     for host in resolved_pair:
         if ':' in host:
             subdomain, _addr = host.split(':', 1)
-            if subdomain.endswith(word):
+            if subdomain.endswith(suffixes):
                 sorted_host = sort_host_ip_row(host)
                 is_new_full = sorted_host not in full_seen
                 _append_unique_host(sorted_host, full, all_hosts, full_seen, all_seen)
                 if is_new_full:
                     new_rows.add(sorted_host)
                 continue
-        if host.endswith(word):
+        if host.endswith(suffixes):
             is_new_full = host not in full_seen
             _append_unique_host(host, full, all_hosts, full_seen, all_seen)
             if is_new_full:
@@ -2126,13 +2132,14 @@ async def start(
     else:
         if dnsresolve != '':
             temp = set()
+            suffixes = target_suffixes(word)
             for host in full:
                 if ':' in host:
                     subdomain, _addr = host.split(':', 1)
-                    if subdomain.endswith(word):
+                    if subdomain.endswith(suffixes):
                         temp.add(sort_host_ip_row(host))
                         continue
-                if host.endswith(word):
+                if host.endswith(suffixes):
                     temp.add(host)
             full = sorted_unique(temp)
             full.sort(key=host_ip_sort_key)

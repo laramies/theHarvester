@@ -6,7 +6,7 @@ import sys
 import xml.etree.ElementTree as ElementTree
 from datetime import UTC, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Literal
 from unittest.mock import AsyncMock, MagicMock
 
@@ -862,6 +862,156 @@ async def test_rapiddns_hostnames_honor_explicit_dns_resolution(monkeypatch: pyt
     ]
     assert xml_pairs.count(('reported.example.com', '192.0.2.20')) == 1
     assert xml_pairs.count(('reported.example.com', '192.0.2.21')) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('target', 'host'),
+    [
+        ('Example.com', 'api.example.com'),
+        ('example.com.', 'api.example.com'),
+        ('münchen.de', 'api.xn--mnchen-3ya.de'),
+    ],
+)
+async def test_dns_resolution_keeps_hosts_when_target_is_not_canonical(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, host: str
+) -> None:
+    class FakeCrtsh:
+        def __init__(self, _word: str) -> None:
+            pass
+
+        async def process(self, _proxy: bool) -> None:
+            return None
+
+        async def get_hostnames(self) -> set[str]:
+            return {host}
+
+    class FakeChecker:
+        completed_count = 1
+        query_error_count = 0
+        stop_reason = None
+
+        def __init__(self, hosts: list[str], _nameservers: list[str]) -> None:
+            assert hosts == [host]
+            self.query_error_types: set[str] = set()
+
+        async def check(self) -> tuple[list[str], list[str], list[str]]:
+            return [f'{host}:192.0.2.10', f'alias.{host}'], [host], ['192.0.2.10']
+
+    monkeypatch.setattr(theharvester_main, 'ResultStore', NoopResultStore)
+    monkeypatch.setattr(source_runner.crtsh, 'SearchCrtsh', FakeCrtsh)
+    monkeypatch.setattr(theharvester_main.hostchecker, 'Checker', FakeChecker)
+    output_path = tmp_path / 'target'
+    monkeypatch.setattr(
+        sys,
+        'argv',
+        ['theHarvester', '-d', target, '-b', 'crtsh', '-r', '192.0.2.53', '-f', str(output_path)],
+    )
+
+    with pytest.raises(SystemExit) as exit_info:
+        await theharvester_main.start()
+
+    assert exit_info.value.code == 0
+    xml_hosts = ElementTree.parse(output_path.with_suffix('.xml')).getroot().findall('host')
+    assert [(element.findtext('hostname') or element.text, element.findtext('ip')) for element in xml_hosts] == [
+        (f'alias.{host}', None),
+        (host, '192.0.2.10'),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('target', 'host'),
+    [
+        ('Example.com', 'www.example.com'),
+        ('example.com.', 'www.example.com'),
+        ('example.com', '_ldap.example.com'),
+        ('münchen.de', 'www.münchen.de'),
+        ('München.de.', 'www.münchen.de'),
+        ('_tcp.Example.com', '_ldap._tcp.example.com'),
+    ],
+)
+async def test_dns_brute_keeps_hosts_when_target_is_not_canonical(
+    monkeypatch: pytest.MonkeyPatch, target: str, host: str
+) -> None:
+    class FakeDnsForce:
+        def __init__(self, _domain: str, _dnsserver: list[str], verbose: bool = False) -> None:
+            pass
+
+        async def run(self) -> tuple[list[str], list[str], list[str]]:
+            return [f'{host}:192.0.2.1', f'alias.{host}', 'www.other.test:192.0.2.2'], [host], ['192.0.2.1']
+
+    monkeypatch.setattr(theharvester_main.dnssearch, 'DnsForce', FakeDnsForce)
+    full: list[str] = []
+    all_hosts: list[str] = []
+
+    await theharvester_main.run_dns_brute(
+        word=target,
+        nameservers=[],
+        full=full,
+        all_hosts=all_hosts,
+        resolved_hostnames=set(),
+        action_executions=[],
+        persist_failure=AsyncMock(),
+    )
+
+    assert full == all_hosts == [f'{host}:192.0.2.1', f'alias.{host}']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ('target', 'expected_host'),
+    [
+        ('  Example.com  ', 'www.example.com'),
+        ('  _tcp.Example.com  ', 'www._tcp.example.com'),
+        ('  München.de.  ', 'www.münchen.de'),
+    ],
+)
+async def test_dns_brute_wildcard_controls_work_when_target_is_not_canonical(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, target: str, expected_host: str
+) -> None:
+    wordlist = tmp_path / 'dns-names.txt'
+    wordlist.write_text('www\nwild\n', encoding='utf-8')
+
+    class WildcardResolver:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
+        async def query_dns(self, host: str, record_type: str):
+            if record_type != 'A':
+                return SimpleNamespace(answer=[])
+            addr = '192.0.2.1' if host == expected_host else '192.0.2.99'
+            return SimpleNamespace(answer=[SimpleNamespace(data=SimpleNamespace(addr=addr))])
+
+        async def close(self) -> None:
+            return None
+
+    monkeypatch.setattr(theharvester_main.dnssearch, 'DNS_NAMES', wordlist)
+    monkeypatch.setattr(theharvester_main.hostchecker.aiodns, 'DNSResolver', WildcardResolver)
+    full: list[str] = []
+    all_hosts: list[str] = []
+
+    await theharvester_main.run_dns_brute(
+        word=target,
+        nameservers=[],
+        full=full,
+        all_hosts=all_hosts,
+        resolved_hostnames=set(),
+        action_executions=[],
+        persist_failure=AsyncMock(),
+    )
+
+    assert full == all_hosts == [f'{expected_host}:192.0.2.1']
+
+
+@pytest.mark.parametrize('target', ['.', '..', '   ', ' . '])
+def test_dns_force_builds_empty_list_when_target_is_not_canonical_blank(target: str) -> None:
+    assert theharvester_main.dnssearch.DnsForce(target, []).list == []
+
+
+@pytest.mark.parametrize('target', ['.', '   '])
+def test_target_suffixes_never_match_every_host(target: str) -> None:
+    assert '' not in theharvester_main.target_suffixes(target)
 
 
 @pytest.mark.asyncio
