@@ -20,7 +20,7 @@ def _configured_api_key() -> str | None:
     if not configured_api_key_file:
         return None
     try:
-        return Path(configured_api_key_file).read_text(encoding='utf-8').strip() or None
+        return Path(configured_api_key_file).read_text(encoding='utf-8-sig').strip() or None
     except OSError:
         return None
 

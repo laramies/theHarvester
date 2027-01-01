@@ -154,6 +154,16 @@ class TestAPIAuthentication:
 
         assert response.status_code == 200
 
+    def test_api_key_file_with_utf8_bom_is_accepted(self, client, tmp_path, monkeypatch):
+        secret = tmp_path / 'operator-api-key'
+        secret.write_text('test-secret\n', encoding='utf-8-sig')
+        monkeypatch.delenv('THEHARVESTER_API_KEY', raising=False)
+        monkeypatch.setenv('THEHARVESTER_API_KEY_FILE', str(secret))
+
+        response = client.get('/api/v1/sources', headers={'X-API-Key': 'test-secret'})
+
+        assert response.status_code == 200
+
     def test_api_rejects_missing_or_invalid_api_key(self, client, monkeypatch):
         monkeypatch.setenv('THEHARVESTER_API_KEY', 'test-secret')
 
